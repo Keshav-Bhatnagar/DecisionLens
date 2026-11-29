@@ -293,15 +293,17 @@ export default function EditorialLandingPage() {
           HERO SECTION (Theme-Aware Light & Dark)
           ================================================== */}
       <section
-        className={`relative ${
-          user ? "pt-10" : "pt-20"
-        } pb-16 sm:pb-24 px-6 sm:px-12 lg:px-20 border-b overflow-hidden transition-colors duration-300 ${
+        className={`relative flex flex-col justify-center ${
+          user
+            ? "min-h-[calc(96dvh-36px)] pt-10"
+            : "min-h-[96dvh] pt-[58px]"
+        } pb-20 sm:pb-24 px-6 sm:px-12 lg:px-20 border-b overflow-hidden transition-colors duration-300 ${
           theme === "dark"
             ? "bg-[#221F1C] border-[#38332C]"
             : "bg-[#E9E3D7] border-[#242019]/15"
         }`}
       >
-        <div className="max-w-4xl mx-auto relative z-10">
+        <div className="w-full max-w-4xl mx-auto relative z-10">
           {/* Kicker */}
           <div className="flex items-center gap-3 mb-6">
             <span
@@ -603,7 +605,7 @@ export default function EditorialLandingPage() {
                 className={`inline-block text-xs font-bold font-courier uppercase tracking-wider py-2.5 px-4 border transition ${
                   theme === "dark"
                     ? "bg-[#D4AA50] text-[#181614] border-[#D4AA50] hover:bg-[#E5BE64] hover:text-[#181614]"
-                    : "bg-[#1e2a44] text-[#F4F0E6] border-[#1e2a44] hover:bg-transparent hover:text-[#1e2a44]"
+                    : "bg-[#242019] text-[#F4F0E6] border-[#242019] hover:bg-transparent hover:text-[#242019]"
                 }`}
               >
                 Challenge This Archetype →
@@ -701,149 +703,184 @@ export default function EditorialLandingPage() {
       />
 
       {/* ==================================================
-          EPISTEMIC RIGOR PHILOSOPHY
+          CLOSING STATEMENT, ARCHIVAL SEAL & FOOTER
+          (Merged non-repetitive finale + WCAG-safe footer)
           ================================================== */}
       <section
         id="philosophy"
-        className={`py-24 sm:py-32 px-4 sm:px-8 lg:px-16 border-b transition-colors duration-300 relative ${
+        className={`pt-20 sm:pt-28 pb-12 sm:pb-16 px-6 sm:px-12 lg:px-20 transition-colors duration-300 relative ${
           theme === "dark"
-            ? "bg-[#221F1C] border-[#38332C]"
-            : "bg-[#EDE7D6] border-[#cfc7b2]"
+            ? "bg-[#221F1C] text-[#F0EAE1]"
+            : "bg-[#EDE7D6] text-[#1d1d1b]"
         }`}
       >
         <motion.div
-          initial={{ opacity: 0, y: 28 }}
+          initial={{ opacity: 0, y: 24 }}
           whileInView={{ opacity: 1, y: 0 }}
           viewport={{ once: true, margin: "-60px" }}
           transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
-          className="max-w-3xl mx-auto text-center space-y-6 font-courier"
+          className="max-w-5xl mx-auto"
         >
-          <span
-            className={`text-xs tracking-[0.14em] uppercase font-bold block ${
-              theme === "dark" ? "text-[#D4AA50]" : "text-[#443a30]"
-            }`}
-          >
-            EPISTEMIC RIGOR
-          </span>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-10 items-center pb-16 sm:pb-20">
+            {/* Left (8 Cols): Monograph Pull-Quote */}
+            <div className="lg:col-span-8 space-y-5">
+              <div className="flex items-center gap-3">
+                <span
+                  className={`w-10 h-[1.5px] ${
+                    theme === "dark" ? "bg-[#D4AA50]" : "bg-[#75581F]"
+                  }`}
+                />
+                <span
+                  className={`text-xs font-courier tracking-[0.16em] uppercase font-bold ${
+                    theme === "dark" ? "text-[#D4AA50]" : "text-[#75581F]"
+                  }`}
+                >
+                  EPISTEMIC RIGOR · NOTE FINALE
+                </span>
+              </div>
 
-          <h2
-            className={`font-newsreader text-4xl sm:text-6xl font-normal leading-[1.12] ${
-              theme === "dark" ? "text-[#F0EAE1]" : "text-[#1d1d1b]"
-            }`}
-          >
-            DecisionLens doesn&apos;t choose for you.
-          </h2>
-
-          <p
-            className={`font-newsreader text-3xl sm:text-5xl italic font-normal ${
-              theme === "dark" ? "text-[#D4AA50]" : "text-[#443a30]"
-            }`}
-          >
-            It makes the reasoning harder to ignore.
-          </p>
-
-          <p
-            className={`text-base sm:text-lg max-w-xl mx-auto leading-relaxed pt-2 ${
-              theme === "dark" ? "text-[#A89F91]" : "text-[#4f4b40]"
-            }`}
-          >
-            It doesn&apos;t tell leadership what to do. It isolates what you are taking for granted,
-            exposes where evidence is missing, and maps your true trade-offs before execution begins.
-          </p>
-        </motion.div>
-      </section>
-
-      {/* ==================================================
-          FINAL CTA & FOOTER (Theme-Aware Light & Dark)
-          ================================================== */}
-      <section
-        className={`py-16 sm:py-24 px-6 sm:px-12 lg:px-20 relative overflow-hidden transition-colors duration-300 ${
-          theme === "dark"
-            ? "bg-[#181614] text-[#F0EAE1]"
-            : "bg-[#F5F1E8] text-[#242019]"
-        }`}
-      >
-        <div className="max-w-4xl mx-auto text-center space-y-6 relative z-10">
-          <h2
-            className={`font-newsreader text-3xl sm:text-5xl font-normal leading-[1.1] ${
-              theme === "dark" ? "text-[#F0EAE1]" : "text-[#242019]"
-            }`}
-          >
-            Before you commit,{" "}
-            <span
-              className={`italic block sm:inline ${
-                theme === "dark" ? "text-[#D4AA50]" : "text-[#6e655a]"
-              }`}
-            >
-              challenge the decision.
-            </span>
-          </h2>
-
-          <p
-            className={`font-courier text-xs sm:text-sm leading-[1.8] max-w-lg mx-auto ${
-              theme === "dark" ? "text-[#A89F91]" : "text-[#596474]"
-            }`}
-          >
-            Bring the decision you&apos;re already considering. Put the reasoning under scrutiny. Find what is missing. Examine the trade-offs. Then decide.
-          </p>
-
-          <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
-            <Link
-              href={CTA_ROUTE}
-              className={`w-full sm:w-auto px-7 py-3.5 border font-courier text-xs tracking-[0.08em] uppercase font-bold transition-colors text-center inline-block ${
-                theme === "dark"
-                  ? "border-[#D4AA50] bg-[#D4AA50] text-[#181614] hover:bg-[#E5BE64] hover:text-[#181614]"
-                  : "border-[#242019] bg-[#242019] text-[#F5F1E8] hover:bg-transparent hover:text-[#242019]"
-              }`}
-            >
-              Challenge a Decision →
-            </Link>
-            <a
-              href="#the-flow"
-              className={`w-full sm:w-auto px-7 py-3.5 border bg-transparent font-courier text-xs tracking-[0.08em] uppercase transition-colors ${
-                theme === "dark"
-                  ? "border-[#38332C] text-[#F0EAE1] hover:border-[#D4AA50]"
-                  : "border-[#242019]/30 text-[#242019] hover:border-[#242019]"
-              }`}
-            >
-              Explore the Method
-            </a>
-          </div>
-
-          {/* Minimal Footer */}
-          <div
-            className={`pt-14 border-t flex flex-col sm:flex-row items-center justify-between text-[15px] font-courier gap-4 ${
-              theme === "dark"
-                ? "border-[#38332C] text-[#A89F91]"
-                : "border-[#242019]/15 text-[#97907e]"
-            }`}
-          >
-            <div className="text-[14px] font-courier tracking-[0.12em] uppercase opacity-65">
-              <span>EPISTEMIC REASONING & DECISION SCRUTINY ARCHIVE</span>
-            </div>
-
-            <div className="flex items-center gap-4">
-              <Link
-                href="/softly"
-                className={`transition-colors ${
-                  theme === "dark"
-                    ? "hover:text-[#F0EAE1]"
-                    : "hover:text-[#242019]"
+              <h2
+                className={`font-newsreader text-4xl sm:text-5xl lg:text-[56px] font-normal leading-[1.08] tracking-[-0.015em] ${
+                  theme === "dark" ? "text-[#F0EAE1]" : "text-[#1d1d1b]"
                 }`}
               >
-                Softly Room
+                DecisionLens doesn&apos;t choose for&nbsp;you.
+                <span
+                  className={`block italic font-normal mt-1.5 ${
+                    theme === "dark" ? "text-[#D4AA50]" : "text-[#75581F]"
+                  }`}
+                >
+                  It makes the reasoning harder to ignore.
+                </span>
+              </h2>
+
+              <p
+                className={`font-courier text-sm sm:text-base max-w-xl leading-relaxed pt-1 ${
+                  theme === "dark" ? "text-[#B5AC9D]" : "text-[#4A433B]"
+                }`}
+              >
+                Before committing engineering cycles, capital, or strategy — see your reasoning on paper.
+              </p>
+            </div>
+
+            {/* Right (4 Cols): Verified Archive Seal & Stacked CTA */}
+            <div className="lg:col-span-4 flex flex-col items-start lg:items-center space-y-6">
+              {/* Geometric Brass Owl Archive Seal */}
+              <div
+                className="select-none pointer-events-none"
+                aria-hidden="true"
+              >
+                <svg
+                  width="126"
+                  height="126"
+                  viewBox="0 0 140 140"
+                  fill="none"
+                  xmlns="http://www.w3.org/2000/svg"
+                  className={theme === "dark" ? "text-[#D4AA50]" : "text-[#75581F]"}
+                >
+                  <circle cx="70" cy="70" r="64" stroke="currentColor" strokeWidth="1.5" />
+                  <circle cx="70" cy="70" r="56" stroke="currentColor" strokeWidth="0.9" strokeOpacity="0.65" />
+                  <circle cx="70" cy="70" r="38" stroke="currentColor" strokeWidth="1.1" strokeOpacity="0.85" />
+
+                  <defs>
+                    <path id="sealTopArc" d="M 22,70 A 48,48 0 0,1 118,70" />
+                    <path id="sealBottomArc" d="M 18,72 A 52,52 0 0,0 122,72" />
+                  </defs>
+
+                  <text
+                    fill="currentColor"
+                    fontSize="9.5"
+                    fontFamily="Courier Prime, monospace"
+                    fontWeight="700"
+                    letterSpacing="2.4"
+                  >
+                    <textPath href="#sealTopArc" startOffset="50%" textAnchor="middle">
+                      DECISIONLENS
+                    </textPath>
+                  </text>
+                  <text
+                    fill="currentColor"
+                    fontSize="8.5"
+                    fontFamily="Courier Prime, monospace"
+                    fontWeight="700"
+                    letterSpacing="1.8"
+                  >
+                    <textPath href="#sealBottomArc" startOffset="50%" textAnchor="middle">
+                      VERIFIED ARCHIVE
+                    </textPath>
+                  </text>
+
+                  {/* Minimal Owl Monogram */}
+                  <rect x="52" y="51" width="36" height="38" rx="4" stroke="currentColor" strokeWidth="1.4" />
+                  <path d="M52 54 L63 63 M88 54 L77 63" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+                  <circle cx="62" cy="67" r="4.5" stroke="currentColor" strokeWidth="1.3" />
+                  <circle cx="78" cy="67" r="4.5" stroke="currentColor" strokeWidth="1.3" />
+                  <circle cx="62" cy="67" r="1.4" fill="currentColor" />
+                  <circle cx="78" cy="67" r="1.4" fill="currentColor" />
+                  <path d="M67 74 L70 79 L73 74 Z" stroke="currentColor" strokeWidth="1.2" fill="none" />
+                  <path d="M56 89 L64 81 M84 89 L76 81" stroke="currentColor" strokeWidth="1.1" strokeOpacity="0.7" />
+                </svg>
+              </div>
+
+              <div className="flex flex-col items-start lg:items-center gap-3 w-full sm:w-auto">
+                <Link
+                  href={CTA_ROUTE}
+                  className={`w-full sm:w-auto px-7 py-3.5 border font-courier text-xs tracking-[0.08em] uppercase font-bold transition-colors text-center inline-block whitespace-nowrap ${
+                    theme === "dark"
+                      ? "border-[#D4AA50] bg-[#D4AA50] text-[#181614] hover:bg-[#E5BE64] hover:text-[#181614]"
+                      : "border-[#1d1d1b] bg-[#1d1d1b] text-[#FAF6EC] hover:bg-transparent hover:text-[#1d1d1b]"
+                  }`}
+                >
+                  Challenge a Decision →
+                </Link>
+                <Link
+                  href="/portfolio"
+                  className={`font-courier text-xs font-semibold underline underline-offset-4 transition-colors ${
+                    theme === "dark"
+                      ? "text-[#B5AC9D] hover:text-[#D4AA50]"
+                      : "text-[#4A433B] hover:text-[#1d1d1b]"
+                  }`}
+                >
+                  View Decision Portfolio →
+                </Link>
+              </div>
+            </div>
+          </div>
+
+          {/* Minimal Hairline Footer */}
+          <footer
+            className={`pt-8 border-t flex flex-col sm:flex-row items-center justify-between text-[13px] font-courier gap-4 ${
+              theme === "dark"
+                ? "border-[#38332C] text-[#B5AC9D]"
+                : "border-[#242019]/20 text-[#524B42]"
+            }`}
+          >
+            <div className="font-courier tracking-[0.12em] uppercase">
+              <span>EPISTEMIC REASONING &amp; DECISION SCRUTINY ARCHIVE</span>
+            </div>
+
+            <div className="flex items-center gap-5">
+              <Link
+                href="/portfolio"
+                className={`transition-colors font-medium ${
+                  theme === "dark"
+                    ? "hover:text-[#F0EAE1]"
+                    : "hover:text-[#1d1d1b]"
+                }`}
+              >
+                Portfolio
               </Link>
               <Link
                 href="/dashboard"
                 className={`font-bold hover:underline ${
-                  theme === "dark" ? "text-[#D4AA50]" : "text-[#6e655a]"
+                  theme === "dark" ? "text-[#D4AA50]" : "text-[#1d1d1b]"
                 }`}
               >
                 DASHBOARD →
               </Link>
             </div>
-          </div>
-        </div>
+          </footer>
+        </motion.div>
       </section>
     </div>
   );

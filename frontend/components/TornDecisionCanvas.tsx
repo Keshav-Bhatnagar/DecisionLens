@@ -453,17 +453,30 @@ export default function TornDecisionCanvas({
         varying vec3 vWorldNormal;
 
         void main() {
+          vec2 dUvDx = dFdx(vUv);
+          vec2 dUvDy = dFdy(vUv);
+          vec2 deltaPx = gl_FragCoord.xy - uLens;
+          float d = length(deltaPx);
+          float inLens = 1.0 - smoothstep(uR - 2.5, uR + 2.5, d);
+
+          // True spherical convex lens magnification (~1.16x at center tapering to 1.0x at bezel)
+          float rNorm = clamp(d / max(uR, 1.0), 0.0, 1.0);
+          float lensFade = 1.0 - smoothstep(0.0, 0.2, uTear);
+          float pull = 0.14 * (1.0 - rNorm * rNorm) * lensFade * inLens;
+          vec2 magUv = clamp(vUv - (dUvDx * deltaPx.x + dUvDy * deltaPx.y) * pull, 0.001, 0.999);
+
           vec4 colA = texture2D(tA, vUv);
-          vec4 colB = texture2D(tB, vUv);
+          vec4 colB = texture2D(tB, magUv);
           vec4 colL = texture2D(tL, vUv);
           vec4 colQ = texture2D(tQ, vUv);
 
           vec4 base = mix(colA, colL, uTear);
           vec4 reveal = mix(colB, colQ, uTear);
-
-          float d = distance(gl_FragCoord.xy, uLens);
-          float inLens = 1.0 - smoothstep(uR - 2.5, uR + 2.5, d);
           vec4 col = mix(base, reveal, inLens);
+
+          // Subtle recessed bezel contact shadow just inside the glass rim
+          float rimShadow = smoothstep(uR - 8.0, uR - 1.0, d) * inLens;
+          col.rgb *= (1.0 - rimShadow * 0.08);
 
           // Front cap (normal.z > 0.5) gets texture
           // Back cap (normal.z < -0.5) is aged warm parchment paper
@@ -709,33 +722,66 @@ export default function TornDecisionCanvas({
     const innerRim = new THREE.Mesh(innerRimGeom, agedBronzeMat);
     lensGroup.add(innerRim);
 
-    // 6b. Antique Double-Convex Optical Glass Lens
-    const glassGeom = new THREE.SphereGeometry(
-      LENS_R - 0.01,
-      32,
-      16,
-      0,
-      Math.PI * 2,
-      0,
-      Math.PI * 0.3
-    );
-    const glassMat = new THREE.MeshStandardMaterial({
-      color: 0xdff5ee,
-      roughness: 0.06,
-      metalness: 0.16,
+    // 6b. Antique Double-Convex Optical Glass Lens (camera-facing domed optical shader)
+    const glassRadius = LENS_R - 0.015;
+    const glassGeom = new THREE.CircleGeometry(glassRadius, 64);
+    const glassMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uLensR: { value: glassRadius },
+      },
+      vertexShader: `
+        varying vec2 vPos;
+        void main() {
+          vPos = position.xy;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uLensR;
+        varying vec2 vPos;
+        void main() {
+          vec2 p = vPos / uLensR;
+          float r2 = dot(p, p);
+          if (r2 > 1.0) discard;
+          float r = sqrt(r2);
+
+          // Synthetic convex spherical dome normal facing +Z
+          float z = sqrt(max(0.06, 1.0 - r2 * 0.72));
+          vec3 N = normalize(vec3(p.x * 0.85, p.y * 0.85, z));
+          vec3 V = vec3(0.0, 0.0, 1.0);
+
+          // Curved upper-left studio reflection + soft dome sheen
+          vec3 L1 = normalize(vec3(-0.52, 0.62, 0.78));
+          float specMain = pow(max(dot(N, normalize(L1 + V)), 0.0), 38.0);
+          float specSoft = pow(max(dot(N, normalize(vec3(-0.36, 0.46, 0.88))), 0.0), 9.0) * 0.13;
+
+          // Subtle opposite lower-right caustic rim gleam
+          vec3 L2 = normalize(vec3(0.66, -0.56, 0.46));
+          float specRim = pow(max(dot(N, normalize(L2 + V)), 0.0), 22.0) * 0.16;
+
+          // Fresnel meniscus highlight + outer recessed bezel contact vignette
+          float fresnel = pow(r, 3.4);
+          float innerBezelAO = smoothstep(0.84, 1.0, r) * 0.25;
+
+          vec3 glassTint = vec3(0.96, 0.95, 0.91);
+          vec3 gleamColor = mix(vec3(1.0, 0.99, 0.95), vec3(0.95, 0.87, 0.68), fresnel * 0.45);
+          vec3 finalCol = glassTint * 0.14 + gleamColor * (specMain * 0.58 + specSoft + specRim + fresnel * 0.16);
+          finalCol = mix(finalCol, vec3(0.08, 0.06, 0.04), innerBezelAO);
+
+          float alpha = clamp(
+            0.025 + specMain * 0.44 + specSoft * 0.65 + specRim * 0.55 + fresnel * 0.16 + innerBezelAO * 0.45,
+            0.0,
+            0.62
+          );
+          gl_FragColor = vec4(finalCol, alpha);
+        }
+      `,
       transparent: true,
-      opacity: 0.28,
       depthWrite: false,
     });
-    const glassTop = new THREE.Mesh(glassGeom, glassMat);
-    glassTop.scale.set(1.0, 1.0, 0.09);
-    glassTop.position.z = 0.01;
-    lensGroup.add(glassTop);
-
-    const glassBottom = new THREE.Mesh(glassGeom, glassMat);
-    glassBottom.scale.set(1.0, 1.0, -0.09);
-    glassBottom.position.z = -0.01;
-    lensGroup.add(glassBottom);
+    const glassMesh = new THREE.Mesh(glassGeom, glassMat);
+    glassMesh.position.z = 0.008;
+    lensGroup.add(glassMesh);
 
     // 6c. Authentic Mechanical Mounting Joint & Turned Handle
     const handleAssembly = new THREE.Group();
@@ -1080,6 +1126,7 @@ export default function TornDecisionCanvas({
       antiqueBrassMat.dispose();
       agedBronzeMat.dispose();
       turnedWoodMat.dispose();
+      glassGeom.dispose();
       glassMat.dispose();
       renderer.dispose();
       if (renderer.domElement && mount.contains(renderer.domElement)) {
