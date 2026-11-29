@@ -4,7 +4,6 @@ import React, { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  Compass,
   Lock,
   Mail,
   Eye,
@@ -12,13 +11,10 @@ import {
   CheckCircle2,
   AlertCircle,
   ArrowRight,
+  ArrowLeft,
   ShieldCheck,
-  Brain,
-  Sparkles,
-  Users,
-  X,
-  ExternalLink,
-  Zap,
+  GitBranch,
+  ChevronDown,
 } from "lucide-react";
 import {
   loginUser,
@@ -32,7 +28,7 @@ import {
   User,
 } from "@/lib/api";
 import AmbientWaveCanvas from "@/components/AmbientWaveCanvas";
-import DecisionLensLogo, { DecisionLensIcon } from "@/components/DecisionLensLogo";
+import BrandLogo from "@/components/BrandLogo";
 import ApertureToggle from "@/components/ApertureToggle";
 import { useTheme } from "@/context/ThemeContext";
 
@@ -55,6 +51,7 @@ export default function AuthPage() {
   // OAuth Provider State (Google)
   const [oauthProviders, setOauthProviders] = useState<OAuthProviderInfo[]>([]);
   const [oauthLoading, setOauthLoading] = useState(false);
+  const [showDemoOptions, setShowDemoOptions] = useState(false);
 
   // Destination URL from query parameter
   const getDestinationUrl = () => {
@@ -237,379 +234,479 @@ export default function AuthPage() {
   return (
     <div
       data-theme={theme}
-      className={`min-h-screen font-sans flex flex-col justify-center p-4 sm:p-6 lg:px-12 lg:py-6 relative overflow-x-hidden overflow-y-auto transition-colors duration-300 ${
+      className={`min-h-screen font-sans flex flex-col relative overflow-x-hidden transition-colors duration-300 ${
         theme === "dark"
           ? "dark bg-[#181614] text-[#F0EAE1]"
-          : "bg-paper-page text-ink"
+          : "bg-[#F2ECE0] text-[#26211B]"
       }`}
+      style={{
+        backgroundImage:
+          theme === "dark"
+            ? "radial-gradient(760px 520px at 30% 45%, rgba(212, 170, 80, 0.08), transparent 70%)"
+            : "radial-gradient(760px 520px at 32% 48%, rgba(250, 246, 236, 0.92), rgba(242, 236, 224, 0.4) 72%)",
+      }}
     >
       <AmbientWaveCanvas />
 
-      {/* Top-right theme aperture toggle */}
-      <div className="fixed top-4 right-5 z-30">
-        <ApertureToggle theme={theme} onToggle={toggleTheme} />
-      </div>
-
-      <div className="w-full max-w-6xl mx-auto my-auto grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center relative z-10 py-2">
-        {/* Left Column: Brand & Value Highlights */}
-        <div className="lg:col-span-7 space-y-8 pr-0 lg:pr-6 flex flex-col justify-center">
-          <DecisionLensLogo href="/" size={44} />
-
-          <div>
-            <h1 className="text-4xl sm:text-5xl lg:text-6xl font-serif font-medium text-ink tracking-tight leading-[1.1] mb-4">
-              Structure Decisions. <br />
-              <span className="text-accent italic font-normal">
-                Decide with Grounded Conviction.
-              </span>
-            </h1>
-            <p className="text-[15px] sm:text-base text-ink-secondary leading-relaxed max-w-xl font-courier">
-              The Decision Intelligence Platform for engineering leaders, founders, and high-stakes teams.
-              Filter meeting banter, ground choices in real benchmarks and live research, and generate verified Decision Records.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 font-courier text-[15px] text-ink-secondary max-w-xl">
-            <div className="p-4 bg-paper-surface/80 border border-border rounded-sm space-y-1.5">
-              <span className="font-bold text-ink uppercase tracking-wider flex items-center gap-1.5 text-accent">
-                <Brain className="w-4 h-4 shrink-0" />
-                Technical Domain RAG
-              </span>
-              <p className="leading-snug text-[14px]">
-                Verified against AWS pricing formulas, hardware latency limits, and database pooling rules.
-              </p>
-            </div>
-            <div className="p-4 bg-paper-surface/80 border border-border rounded-sm space-y-1.5">
-              <span className="font-bold text-ink uppercase tracking-wider flex items-center gap-1.5 text-accent">
-                Google Meet Autonomous Bot
-              </span>
-              <p className="leading-snug text-[14px]">
-                Joins meetings, auto-scrubs chit-chat, and captures confidential participant inputs.
-              </p>
-            </div>
+      {/* Top Navigation Bar */}
+      <header className="w-full max-w-6xl mx-auto px-5 sm:px-8 lg:px-10 pt-5 pb-2 flex items-center justify-between relative z-20">
+        <BrandLogo href="/" theme={theme} />
+        <div className="flex items-center gap-3">
+          <Link
+            href="/"
+            className="hidden sm:inline-block font-courier text-xs font-semibold uppercase tracking-wider text-[#524B42] dark:text-[#B5AC9D] hover:text-[#26211B] dark:hover:text-[#F0EAE1] transition-colors"
+          >
+            Overview
+          </Link>
+          <div className="rounded-full border border-[#CFC7B2] dark:border-[#38332C] bg-[#FAF6EC]/80 dark:bg-[#221F1C]/80 px-1 py-0.5 backdrop-blur-xs">
+            <ApertureToggle theme={theme} onToggle={toggleTheme} />
           </div>
         </div>
+      </header>
 
-        {/* Right Column: Authentication Card */}
-        <div className="lg:col-span-5">
-          <div className="bg-paper-surface rounded-md p-5 sm:p-6 border border-border relative shadow-lg">
-            {/* If user is already authenticated */}
-            {!checkingAuth && currentUser && (
-              <div className="mb-6 p-4 rounded-md bg-paper-sidebar border border-border text-xs text-ink flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <div className="font-bold flex items-center gap-1.5 text-ink">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-700" />
-                    Currently signed in as:
-                  </div>
-                  <div className="font-mono text-ink-secondary mt-0.5">{currentUser.email}</div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      window.location.href = getDestinationUrl();
-                    }}
-                    className="px-3 py-1.5 bg-ink hover:opacity-90 text-paper-surface font-semibold rounded-md transition text-xs"
-                  >
-                    Go to Workspace &rarr;
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      clearStoredToken();
-                      setCurrentUser(null);
-                    }}
-                    className="px-2.5 py-1.5 text-ink-secondary hover:text-ink hover:bg-paper-surface rounded-md transition text-xs border border-border"
-                  >
-                    Switch
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Mode Switcher Tabs */}
-            <div className="flex items-center p-1 bg-paper-sidebar rounded-md border border-border mb-4">
-              <button
-                type="button"
-                onClick={() => {
-                  setMode("signin");
-                  setError(null);
-                  setSuccessMsg(null);
-                }}
-                className={`flex-1 py-2 text-[15px] font-semibold rounded-sm transition-all cursor-pointer ${
-                  mode === "signin"
-                    ? "bg-paper-surface text-ink font-bold shadow-2xs"
-                    : "text-ink-secondary hover:text-ink"
-                }`}
-              >
-                Sign In
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode("signup");
-                  setError(null);
-                  setSuccessMsg(null);
-                }}
-                className={`flex-1 py-2 text-[15px] font-semibold rounded-sm transition-all cursor-pointer ${
-                  mode === "signup"
-                    ? "bg-paper-surface text-ink font-bold shadow-2xs"
-                    : "text-ink-secondary hover:text-ink"
-                }`}
-              >
-                Create Account
-              </button>
+      {/* Main Content */}
+      <main className="flex-1 w-full max-w-6xl mx-auto px-5 sm:px-8 lg:px-10 py-6 lg:py-10 flex items-center relative z-10">
+        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
+          {/* Left Column: Brand Value & Staggered Obsidian Feature Cards */}
+          <div className="lg:col-span-7 space-y-7 lg:pr-4 flex flex-col justify-center">
+            <div className="space-y-4">
+              <h1 className="font-newsreader text-4xl sm:text-5xl lg:text-[52px] font-medium text-[#26211B] dark:text-[#F0EAE1] tracking-tight leading-[1.08]">
+                Structure Decisions.{" "}
+                <span className="text-[#75581F] dark:text-[#D4AA50] italic font-normal">
+                  Decide with Grounded Conviction.
+                </span>
+              </h1>
+              <p className="text-[15px] sm:text-base text-[#4A433B] dark:text-[#B5AC9D] leading-relaxed max-w-xl font-courier">
+                The Decision Intelligence Platform for engineering leaders, founders, and high-stakes teams.
+                Filter meeting banter, ground choices in real benchmarks and live research, and generate verified Decision Records.
+              </p>
             </div>
 
-            {/* Error & Success Feedback Alerts */}
-            {error && (
-              <div className="mb-4 p-3 rounded-md border border-rose-300 bg-rose-50/90 text-rose-900 text-xs flex items-start gap-2.5 animate-in fade-in">
-                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                <div className="flex-1 leading-relaxed">
-                  {error}
-                  {error.includes("already exists") && (
+            {/* Staggered Matte-Obsidian Staircase Cards */}
+            <div className="space-y-3.5 max-w-xl pt-1">
+              {/* Card 1 */}
+              <div className="max-w-[490px] rounded-lg bg-[#181614] dark:bg-[#221F1C] border border-[#38332C] border-t-[#D4AA50]/60 px-5 py-3.5 shadow-[0_14px_30px_rgba(24,22,20,0.14)] dark:shadow-[0_14px_32px_rgba(0,0,0,0.45)] transition-transform duration-200 hover:-translate-y-0.5">
+                <div className="flex items-center justify-between gap-3 mb-1">
+                  <span className="font-courier text-[11px] font-bold uppercase tracking-[0.12em] text-[#D4AA50]">
+                    Technical Domain RAG
+                  </span>
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#D4AA50]/90 ring-4 ring-[#D4AA50]/15 shrink-0" aria-hidden="true" />
+                </div>
+                <p className="text-[14px] text-[#F0EAE1] leading-snug">
+                  Verified against AWS pricing formulas, hardware latency limits, and database pooling rules.
+                </p>
+              </div>
+
+              {/* Card 2 (Staggered Right) */}
+              <div className="sm:ml-10 lg:ml-14 max-w-[490px] rounded-lg bg-[#181614] dark:bg-[#221F1C] border border-[#D4AA50]/45 px-5 py-3.5 shadow-[0_16px_34px_rgba(24,22,20,0.18)] dark:shadow-[0_16px_36px_rgba(0,0,0,0.55)] transition-transform duration-200 hover:-translate-y-0.5">
+                <div className="flex items-center justify-between gap-3 mb-1">
+                  <span className="font-courier text-[11px] font-bold uppercase tracking-[0.12em] text-[#D4AA50]">
+                    Google Meet Autonomous Bot
+                  </span>
+                  <GitBranch className="w-4 h-4 text-[#D4AA50] shrink-0" aria-hidden="true" />
+                </div>
+                <p className="text-[14px] text-[#F0EAE1] leading-snug">
+                  Joins meetings, auto-scrubs chit-chat, and captures confidential participant inputs.
+                </p>
+              </div>
+
+              {/* Card 3 */}
+              <div className="max-w-[490px] rounded-lg bg-[#181614] dark:bg-[#221F1C] border border-[#38332C] border-t-[#D4AA50]/60 px-5 py-3.5 shadow-[0_14px_30px_rgba(24,22,20,0.14)] dark:shadow-[0_14px_32px_rgba(0,0,0,0.45)] transition-transform duration-200 hover:-translate-y-0.5">
+                <div className="flex items-center justify-between gap-3 mb-1">
+                  <span className="font-courier text-[11px] font-bold uppercase tracking-[0.12em] text-[#D4AA50]">
+                    Verified Decision Records
+                  </span>
+                  <ShieldCheck className="w-4 h-4 text-[#D4AA50] shrink-0" aria-hidden="true" />
+                </div>
+                <p className="text-[14px] text-[#F0EAE1] leading-snug">
+                  Ground choices in live benchmarks, trade-offs, and citation-backed audit trails.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Right Column: Elevated Warm Ivory / Obsidian Auth Card */}
+          <div className="lg:col-span-5">
+            <div className="bg-[#FAF6EC]/95 dark:bg-[#221F1C]/95 rounded-xl p-6 sm:p-7 border border-[#CFC7B2] dark:border-[#38332C] relative shadow-[0_22px_50px_rgba(38,33,27,0.12)] dark:shadow-[0_24px_60px_rgba(0,0,0,0.5)]">
+              {/* If user is already authenticated */}
+              {!checkingAuth && currentUser && (
+                <div className="mb-5 p-3.5 rounded-lg bg-[#EDE5D5] dark:bg-[#181614] border border-[#CFC7B2] dark:border-[#38332C] text-xs text-[#26211B] dark:text-[#F0EAE1] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <div className="font-bold flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                      Currently signed in as:
+                    </div>
+                    <div className="font-mono text-[#524B42] dark:text-[#B5AC9D] mt-0.5">{currentUser.email}</div>
+                  </div>
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => {
-                        setMode("signin");
-                        setError(null);
+                        window.location.href = getDestinationUrl();
                       }}
-                      className="block mt-1 font-bold underline text-rose-950"
+                      className="px-3 py-1.5 bg-[#26211B] dark:bg-[#D4AA50] text-[#FAF6EC] dark:text-[#181614] font-semibold rounded-md transition text-xs cursor-pointer"
                     >
-                      Click here to switch to Sign In &rarr;
+                      Go to Workspace &rarr;
                     </button>
-                  )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearStoredToken();
+                        setCurrentUser(null);
+                      }}
+                      className="px-2.5 py-1.5 text-[#524B42] dark:text-[#B5AC9D] hover:text-[#26211B] dark:hover:text-[#F0EAE1] rounded-md transition text-xs border border-[#CFC7B2] dark:border-[#38332C] cursor-pointer"
+                    >
+                      Switch
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            {successMsg && (
-              <div className="mb-4 p-3 rounded-md border border-emerald-300 bg-emerald-50 text-emerald-900 text-xs space-y-2 animate-in fade-in">
-                <div className="flex items-center gap-2.5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span className="leading-relaxed font-medium">{successMsg}</span>
-                </div>
-                {devResetUrl && (
-                  <Link
-                    href={devResetUrl.replace(/^https?:\/\/[^/]+/, "")}
-                    className="inline-flex items-center gap-1.5 font-courier font-bold text-emerald-950 underline hover:opacity-80"
+              {/* Card Heading */}
+              <h2 className="font-newsreader text-[28px] sm:text-[30px] font-medium text-center text-[#26211B] dark:text-[#F0EAE1] tracking-tight mb-4">
+                {mode === "forgot"
+                  ? "Reset your password"
+                  : mode === "signup"
+                  ? "Create your workspace"
+                  : "Sign in to workspace"}
+              </h2>
+
+              {/* Segmented Mode Switcher Tabs (Sign In | Create Account) */}
+              {mode !== "forgot" ? (
+                <div className="grid grid-cols-2 p-1 bg-[#E5DEC9] dark:bg-[#181614] rounded-full border border-[#CFC7B2]/80 dark:border-[#38332C] mb-5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode("signin");
+                      setError(null);
+                      setSuccessMsg(null);
+                    }}
+                    className={`py-2 text-[14px] rounded-full transition-all cursor-pointer ${
+                      mode === "signin"
+                        ? "bg-[#181614] dark:bg-[#D4AA50] text-[#FAF6EC] dark:text-[#181614] font-bold shadow-xs"
+                        : "text-[#4A433B] dark:text-[#B5AC9D] hover:text-[#26211B] dark:hover:text-[#F0EAE1] font-medium"
+                    }`}
                   >
-                    <span>Open Dev Reset Password Link</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </Link>
-                )}
-              </div>
-            )}
-
-            {/* Google OAuth Button */}
-            <button
-              type="button"
-              disabled={oauthLoading || loading}
-              onClick={handleGoogleSignIn}
-              className="w-full py-2.5 px-4 bg-paper-sidebar hover:bg-paper-surface border border-border hover:border-accent text-ink font-semibold text-[15px] rounded-md transition flex items-center justify-center gap-2.5 cursor-pointer font-courier uppercase tracking-wider disabled:opacity-50"
-            >
-              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  fill="#4285F4"
-                  d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.37 24 12 24Z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-                />
-                <path
-                  fill="#EA4335"
-                  d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.37 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-                />
-              </svg>
-              <span>{oauthLoading ? "Connecting to Google..." : "Continue with Google"}</span>
-            </button>
-
-            <div className="relative my-3.5">
-              <div className="absolute inset-0 flex items-center">
-                <div className="w-full border-t border-border" />
-              </div>
-              <div className="relative flex justify-center text-[11px] uppercase font-courier">
-                <span className="bg-paper-surface px-2.5 text-ink-tertiary tracking-widest">
-                  or continue with email
-                </span>
-              </div>
-            </div>
-
-            {/* Authentication Form */}
-            <form onSubmit={handleSubmit} className="space-y-3">
-              <div>
-                <label className="block text-xs font-semibold text-ink mb-1.5 font-courier uppercase tracking-wider">
-                  Email Address
-                </label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-ink-tertiary absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="name@organization.com"
-                    className="w-full pl-10 pr-4 py-2.5 text-[15px] bg-paper-surface border border-border rounded-md text-ink placeholder-ink-tertiary focus:outline-none focus:border-accent transition font-mono"
-                  />
+                    Sign In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode("signup");
+                      setError(null);
+                      setSuccessMsg(null);
+                    }}
+                    className={`py-2 text-[14px] rounded-full transition-all cursor-pointer ${
+                      mode === "signup"
+                        ? "bg-[#181614] dark:bg-[#D4AA50] text-[#FAF6EC] dark:text-[#181614] font-bold shadow-xs"
+                        : "text-[#4A433B] dark:text-[#B5AC9D] hover:text-[#26211B] dark:hover:text-[#F0EAE1] font-medium"
+                    }`}
+                  >
+                    Create Account
+                  </button>
                 </div>
-              </div>
+              ) : (
+                <div className="mb-4 text-center space-y-2">
+                  <p className="text-[13px] text-[#524B42] dark:text-[#B5AC9D] leading-relaxed">
+                    Enter your workspace email below and we will generate a password reset link.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode("signin");
+                      setError(null);
+                      setSuccessMsg(null);
+                      setDevResetUrl(null);
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#75581F] dark:text-[#D4AA50] hover:underline cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    Back to Sign In
+                  </button>
+                </div>
+              )}
 
-              {mode !== "forgot" && (
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="block text-xs font-semibold text-ink font-courier uppercase tracking-wider">
-                      Password
-                    </label>
-                    {mode === "signin" && (
+              {/* Error & Success Feedback Alerts */}
+              {error && (
+                <div className="mb-4 p-3 rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50/90 dark:bg-rose-950/50 text-rose-900 dark:text-rose-200 text-xs flex items-start gap-2.5 animate-in fade-in">
+                  <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                  <div className="flex-1 leading-relaxed">
+                    {error}
+                    {error.includes("already exists") && (
                       <button
                         type="button"
                         onClick={() => {
-                          setMode("forgot");
+                          setMode("signin");
                           setError(null);
-                          setSuccessMsg(null);
-                          setDevResetUrl(null);
                         }}
-                        className="text-[12px] text-accent hover:underline font-semibold font-courier cursor-pointer"
+                        className="block mt-1 font-bold underline text-rose-950 dark:text-rose-100 cursor-pointer"
                       >
-                        Forgot password?
+                        Click here to switch to Sign In &rarr;
                       </button>
                     )}
                   </div>
+                </div>
+              )}
 
+              {successMsg && (
+                <div className="mb-4 p-3 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 text-xs space-y-2 animate-in fade-in">
+                  <div className="flex items-center gap-2.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                    <span className="leading-relaxed font-medium">{successMsg}</span>
+                  </div>
+                  {devResetUrl && (
+                    <Link
+                      href={devResetUrl.replace(/^https?:\/\/[^/]+/, "")}
+                      className="inline-flex items-center gap-1.5 font-courier font-bold text-emerald-950 dark:text-emerald-100 underline hover:opacity-80"
+                    >
+                      <span>Open Dev Reset Password Link</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </Link>
+                  )}
+                </div>
+              )}
+
+              {/* Google OAuth Button (Only Google SSO) */}
+              {mode !== "forgot" && (
+                <>
+                  <button
+                    type="button"
+                    disabled={oauthLoading || loading}
+                    onClick={handleGoogleSignIn}
+                    className="w-full py-2.5 px-4 bg-white dark:bg-[#181614] hover:bg-[#F7F3EA] dark:hover:bg-[#2A2622] border border-[#CFC7B2] dark:border-[#38332C] hover:border-[#75581F] dark:hover:border-[#D4AA50] text-[#26211B] dark:text-[#F0EAE1] font-semibold text-[14px] rounded-lg transition flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-50 shadow-2xs"
+                  >
+                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.37 24 12 24Z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.37 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                      />
+                    </svg>
+                    <span>{oauthLoading ? "Connecting to Google..." : "Continue with Google"}</span>
+                  </button>
+
+                  <div className="relative my-4">
+                    <div className="absolute inset-0 flex items-center">
+                      <div className="w-full border-t border-[#CFC7B2] dark:border-[#38332C]" />
+                    </div>
+                    <div className="relative flex justify-center text-[12px] font-courier">
+                      <span className="bg-[#FAF6EC] dark:bg-[#221F1C] px-3 text-[#524B42] dark:text-[#B5AC9D]">
+                        or continue with email
+                      </span>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {/* Manual Email & Password Form */}
+              <form onSubmit={handleSubmit} className="space-y-3.5">
+                <div>
+                  <label
+                    htmlFor="auth-email"
+                    className="block text-[13px] font-semibold text-[#26211B] dark:text-[#F0EAE1] mb-1.5"
+                  >
+                    Email Address
+                  </label>
                   <div className="relative">
-                    <Lock className="w-4 h-4 text-ink-tertiary absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <Mail className="w-4 h-4 text-[#524B42] dark:text-[#A89F91] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
                     <input
-                      type={showPassword ? "text" : "password"}
+                      id="auth-email"
+                      type="email"
                       required
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="••••••••••••"
-                      className="w-full pl-10 pr-10 py-2.5 text-[15px] bg-paper-surface border border-border rounded-md text-ink placeholder-ink-tertiary focus:outline-none focus:border-accent transition font-mono"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="name@organization.com"
+                      className="w-full pl-10 pr-4 py-2.5 text-[14px] bg-white dark:bg-[#181614] border border-[#CFC7B2] dark:border-[#38332C] rounded-lg text-[#26211B] dark:text-[#F0EAE1] placeholder-[#6E655A] dark:placeholder-[#8F877A] focus:outline-none focus:border-[#75581F] dark:focus:border-[#D4AA50] transition font-mono"
                     />
+                  </div>
+                </div>
+
+                {mode !== "forgot" && (
+                  <div>
+                    <label
+                      htmlFor="auth-password"
+                      className="block text-[13px] font-semibold text-[#26211B] dark:text-[#F0EAE1] mb-1.5"
+                    >
+                      Password
+                    </label>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-[#524B42] dark:text-[#A89F91] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
+                      <input
+                        id="auth-password"
+                        type={showPassword ? "text" : "password"}
+                        required
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="••••••••••••"
+                        className="w-full pl-10 pr-10 py-2.5 text-[14px] bg-white dark:bg-[#181614] border border-[#CFC7B2] dark:border-[#38332C] rounded-lg text-[#26211B] dark:text-[#F0EAE1] placeholder-[#6E655A] dark:placeholder-[#8F877A] focus:outline-none focus:border-[#75581F] dark:focus:border-[#D4AA50] transition font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword(!showPassword)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-[#524B42] dark:text-[#B5AC9D] hover:text-[#26211B] dark:hover:text-[#F0EAE1] transition cursor-pointer p-1"
+                        title={showPassword ? "Hide password" : "Show password"}
+                        aria-label={showPassword ? "Hide password" : "Show password"}
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Password complexity checklist (during signup) */}
+                {mode === "signup" && (
+                  <div className="p-3 bg-[#EDE5D5] dark:bg-[#181614] border border-[#CFC7B2] dark:border-[#38332C] rounded-lg text-xs space-y-1.5 font-courier">
+                    <span className="font-bold text-[#26211B] dark:text-[#F0EAE1] block text-[12px] uppercase tracking-wider">
+                      Password Criteria
+                    </span>
+                    <div className="grid grid-cols-2 gap-1.5 text-[12px]">
+                      <span className={`flex items-center gap-1.5 ${passwordChecks.minLength ? "text-emerald-800 dark:text-emerald-400 font-semibold" : "text-[#524B42] dark:text-[#B5AC9D]"}`}>
+                        <span className={`w-1.5 h-1.5 rounded-full ${passwordChecks.minLength ? "bg-emerald-600" : "bg-[#CFC7B2] dark:bg-[#38332C]"}`} />
+                        8+ characters
+                      </span>
+                      <span className={`flex items-center gap-1.5 ${passwordChecks.hasUpper ? "text-emerald-800 dark:text-emerald-400 font-semibold" : "text-[#524B42] dark:text-[#B5AC9D]"}`}>
+                        <span className={`w-1.5 h-1.5 rounded-full ${passwordChecks.hasUpper ? "bg-emerald-600" : "bg-[#CFC7B2] dark:bg-[#38332C]"}`} />
+                        Uppercase letter
+                      </span>
+                      <span className={`flex items-center gap-1.5 ${passwordChecks.hasLower ? "text-emerald-800 dark:text-emerald-400 font-semibold" : "text-[#524B42] dark:text-[#B5AC9D]"}`}>
+                        <span className={`w-1.5 h-1.5 rounded-full ${passwordChecks.hasLower ? "bg-emerald-600" : "bg-[#CFC7B2] dark:bg-[#38332C]"}`} />
+                        Lowercase letter
+                      </span>
+                      <span className={`flex items-center gap-1.5 ${passwordChecks.hasDigit ? "text-emerald-800 dark:text-emerald-400 font-semibold" : "text-[#524B42] dark:text-[#B5AC9D]"}`}>
+                        <span className={`w-1.5 h-1.5 rounded-full ${passwordChecks.hasDigit ? "bg-emerald-600" : "bg-[#CFC7B2] dark:bg-[#38332C]"}`} />
+                        Numeric digit
+                      </span>
+                      <span className={`flex items-center gap-1.5 col-span-2 ${passwordChecks.hasSpecial ? "text-emerald-800 dark:text-emerald-400 font-semibold" : "text-[#524B42] dark:text-[#B5AC9D]"}`}>
+                        <span className={`w-1.5 h-1.5 rounded-full ${passwordChecks.hasSpecial ? "bg-emerald-600" : "bg-[#CFC7B2] dark:bg-[#38332C]"}`} />
+                        Special character (!@#$%^&amp;*...)
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full py-2.5 px-4 bg-[#181614] dark:bg-[#D4AA50] hover:bg-[#26211B] dark:hover:bg-[#E5BE64] active:scale-[0.99] text-[#FAF6EC] dark:text-[#181614] font-semibold text-[14px] rounded-lg transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 whitespace-nowrap shadow-xs"
+                >
+                  {loading ? (
+                    <>
+                      <span className="w-3.5 h-3.5 border-2 border-current/30 border-t-current rounded-full animate-spin" />
+                      <span>Processing authentication...</span>
+                    </>
+                  ) : mode === "forgot" ? (
+                    <>
+                      <span>Generate Reset Link</span>
+                      <ArrowRight className="w-4 h-4 shrink-0" />
+                    </>
+                  ) : mode === "signup" ? (
+                    <>
+                      <span>Create Institutional Account</span>
+                      <ArrowRight className="w-4 h-4 shrink-0" />
+                    </>
+                  ) : (
+                    <>
+                      <span>Enter DecisionLens Workspace</span>
+                      <ArrowRight className="w-4 h-4 shrink-0" />
+                    </>
+                  )}
+                </button>
+              </form>
+
+              {/* Compact Footer Actions: Forgot Password + Inline 1-Click Test Access */}
+              <div className="pt-4 mt-4 border-t border-[#CFC7B2]/80 dark:border-[#38332C] flex items-center justify-between gap-3 text-[13px]">
+                {mode === "signin" ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode("forgot");
+                      setError(null);
+                      setSuccessMsg(null);
+                      setDevResetUrl(null);
+                    }}
+                    className="text-[#524B42] dark:text-[#B5AC9D] hover:text-[#26211B] dark:hover:text-[#F0EAE1] hover:underline font-medium cursor-pointer"
+                  >
+                    Forgot password?
+                  </button>
+                ) : (
+                  <Link
+                    href="/"
+                    className="text-[#524B42] dark:text-[#B5AC9D] hover:text-[#26211B] dark:hover:text-[#F0EAE1] hover:underline font-medium"
+                  >
+                    &larr; Overview
+                  </Link>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setShowDemoOptions((prev) => !prev)}
+                  aria-expanded={showDemoOptions}
+                  className="inline-flex items-center gap-1 font-semibold text-[#75581F] dark:text-[#D4AA50] hover:underline cursor-pointer whitespace-nowrap"
+                >
+                  <span>1-Click Test Access</span>
+                  {showDemoOptions ? (
+                    <ChevronDown className="w-3.5 h-3.5 rotate-180 transition-transform" />
+                  ) : (
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </div>
+
+              {/* Expandable Demo Profiles Drawer (keeps resting card clean) */}
+              {showDemoOptions && (
+                <div className="mt-3 pt-3 border-t border-[#CFC7B2]/60 dark:border-[#38332C] space-y-2 animate-in fade-in duration-150">
+                  <div className="flex items-center justify-between text-[12px] text-[#524B42] dark:text-[#B5AC9D] font-courier">
+                    <span className="font-bold uppercase tracking-wider text-[#75581F] dark:text-[#D4AA50]">
+                      Demo Profiles
+                    </span>
+                    <span>No password required</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-courier">
                     <button
                       type="button"
-                      onClick={() => setShowPassword(!showPassword)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-ink-tertiary hover:text-ink transition cursor-pointer p-1"
-                      title={showPassword ? "Hide password" : "Show password"}
+                      disabled={oauthLoading}
+                      onClick={() => handleExecuteOAuth("alex.lead@google.com", "Alex Lead (Lead Architect)")}
+                      className="p-2.5 bg-[#EDE5D5] dark:bg-[#181614] hover:bg-[#E5DEC9] dark:hover:bg-[#2A2622] border border-[#CFC7B2] dark:border-[#38332C] hover:border-[#75581F] dark:hover:border-[#D4AA50] rounded-md text-left transition group cursor-pointer"
                     >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      <div className="text-xs font-bold text-[#26211B] dark:text-[#F0EAE1] group-hover:text-[#75581F] dark:group-hover:text-[#D4AA50]">
+                        Alex Lead
+                      </div>
+                      <div className="text-[12px] text-[#524B42] dark:text-[#B5AC9D] truncate">
+                        Lead Architect
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={oauthLoading}
+                      onClick={() => handleExecuteOAuth("sarah.director@enterprise.com", "Sarah Director (VP Eng)")}
+                      className="p-2.5 bg-[#EDE5D5] dark:bg-[#181614] hover:bg-[#E5DEC9] dark:hover:bg-[#2A2622] border border-[#CFC7B2] dark:border-[#38332C] hover:border-[#75581F] dark:hover:border-[#D4AA50] rounded-md text-left transition group cursor-pointer"
+                    >
+                      <div className="text-xs font-bold text-[#26211B] dark:text-[#F0EAE1] group-hover:text-[#75581F] dark:group-hover:text-[#D4AA50]">
+                        Sarah Director
+                      </div>
+                      <div className="text-[12px] text-[#524B42] dark:text-[#B5AC9D] truncate">
+                        VP of Engineering
+                      </div>
                     </button>
                   </div>
                 </div>
               )}
-
-              {/* Password complexity checklist (during signup) */}
-              {mode === "signup" && (
-                <div className="p-3 bg-paper-sidebar border border-border rounded-md text-xs space-y-1.5 font-courier">
-                  <span className="font-semibold text-ink block text-[12px] uppercase tracking-wider">
-                    Password Criteria
-                  </span>
-                  <div className="grid grid-cols-2 gap-1.5 text-[12px]">
-                    <span className={`flex items-center gap-1.5 ${passwordChecks.minLength ? "text-emerald-700 font-semibold" : "text-ink-tertiary"}`}>
-                      <span className={`w-1.5 h-1.5 rounded-full ${passwordChecks.minLength ? "bg-emerald-600" : "bg-border"}`} />
-                      8+ characters
-                    </span>
-                    <span className={`flex items-center gap-1.5 ${passwordChecks.hasUpper ? "text-emerald-700 font-semibold" : "text-ink-tertiary"}`}>
-                      <span className={`w-1.5 h-1.5 rounded-full ${passwordChecks.hasUpper ? "bg-emerald-600" : "bg-border"}`} />
-                      Uppercase letter
-                    </span>
-                    <span className={`flex items-center gap-1.5 ${passwordChecks.hasLower ? "text-emerald-700 font-semibold" : "text-ink-tertiary"}`}>
-                      <span className={`w-1.5 h-1.5 rounded-full ${passwordChecks.hasLower ? "bg-emerald-600" : "bg-border"}`} />
-                      Lowercase letter
-                    </span>
-                    <span className={`flex items-center gap-1.5 ${passwordChecks.hasDigit ? "text-emerald-700 font-semibold" : "text-ink-tertiary"}`}>
-                      <span className={`w-1.5 h-1.5 rounded-full ${passwordChecks.hasDigit ? "bg-emerald-600" : "bg-border"}`} />
-                      Numeric digit
-                    </span>
-                    <span className={`flex items-center gap-1.5 col-span-2 ${passwordChecks.hasSpecial ? "text-emerald-700 font-semibold" : "text-ink-tertiary"}`}>
-                      <span className={`w-1.5 h-1.5 rounded-full ${passwordChecks.hasSpecial ? "bg-emerald-600" : "bg-border"}`} />
-                      Special character (!@#$%^&*...)
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full py-2.5 bg-ink hover:opacity-90 active:scale-[0.99] text-paper-surface font-semibold text-[15px] rounded-md transition flex items-center justify-center gap-2 cursor-pointer font-courier uppercase tracking-wider disabled:opacity-50"
-              >
-                {loading ? (
-                  <>
-                    <span className="w-3.5 h-3.5 border-2 border-paper-surface/30 border-t-paper-surface rounded-full animate-spin" />
-                    <span>Processing authentication...</span>
-                  </>
-                ) : mode === "forgot" ? (
-                  <>
-                    <span>Generate Reset Link</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </>
-                ) : mode === "signup" ? (
-                  <>
-                    <span>Create Institutional Account</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </>
-                ) : (
-                  <>
-                    <span>Enter DecisionLens Workspace</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </>
-                )}
-              </button>
-            </form>
-
-            {/* Quick 1-Click Demo Profiles */}
-            <div className="pt-4 mt-4 border-t border-border space-y-2">
-              <div className="flex items-center justify-between text-xs text-ink-secondary font-courier">
-                <span className="font-bold uppercase tracking-wider flex items-center gap-1 text-accent">
-                  1-Click Test Access
-                </span>
-                <span className="text-[11px] text-ink-tertiary">No password required</span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-courier">
-                <button
-                  type="button"
-                  disabled={oauthLoading}
-                  onClick={() => handleExecuteOAuth("alex.lead@google.com", "Alex Lead (Lead Architect)")}
-                  className="p-2.5 bg-paper-sidebar hover:bg-paper-surface border border-border hover:border-accent rounded-sm text-left transition group cursor-pointer"
-                >
-                  <div className="text-xs font-bold text-ink group-hover:text-accent">
-                    Alex Lead
-                  </div>
-                  <div className="text-[11px] text-ink-secondary truncate">
-                    Lead Architect
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={oauthLoading}
-                  onClick={() => handleExecuteOAuth("sarah.director@enterprise.com", "Sarah Director (VP Eng)")}
-                  className="p-2.5 bg-paper-sidebar hover:bg-paper-surface border border-border hover:border-accent rounded-sm text-left transition group cursor-pointer"
-                >
-                  <div className="text-xs font-bold text-ink group-hover:text-accent">
-                    Sarah Director
-                  </div>
-                  <div className="text-[11px] text-ink-secondary truncate">
-                    VP of Engineering
-                  </div>
-                </button>
-              </div>
-            </div>
-
-            <div className="pt-3.5 mt-4 border-t border-border flex items-center justify-end gap-2 text-xs text-ink-secondary font-courier">
-              <Link href="/" className="hover:text-ink transition text-ink-tertiary whitespace-nowrap">
-                Back to overview
-              </Link>
             </div>
           </div>
         </div>
-      </div>
+      </main>
     </div>
   );
 }
