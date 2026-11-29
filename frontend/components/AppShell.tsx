@@ -95,6 +95,13 @@ export default function AppShell({
 
   useEffect(() => {
     loadUser();
+    const handleProfileUpdated = () => {
+      loadUser();
+    };
+    window.addEventListener("dl:profile-updated", handleProfileUpdated);
+    return () => {
+      window.removeEventListener("dl:profile-updated", handleProfileUpdated);
+    };
   }, [loadUser]);
 
   const handleCloseMobile = useCallback(() => {

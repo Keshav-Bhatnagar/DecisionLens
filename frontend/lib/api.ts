@@ -250,6 +250,13 @@ export async function getMe(): Promise<User | null> {
   }
 }
 
+export async function updateProfile(payload: { display_name?: string }): Promise<User> {
+  return fetchApi<User>("/api/auth/me", {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function changePassword(
   current_password: string,
   new_password: string

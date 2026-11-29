@@ -133,6 +133,13 @@ export default function Sidebar({
 
   useEffect(() => {
     loadSidebarData();
+    const handleProfileUpdated = () => {
+      loadSidebarData();
+    };
+    window.addEventListener("dl:profile-updated", handleProfileUpdated);
+    return () => {
+      window.removeEventListener("dl:profile-updated", handleProfileUpdated);
+    };
   }, [loadSidebarData]);
 
   // Keep currently active folder expanded automatically
