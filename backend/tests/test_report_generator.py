@@ -111,7 +111,17 @@ def test_generate_decision_latex_report_structure(db_session):
     assert "PostgreSQL vs ScyllaDB" in tex_code
     assert "Capital at Risk" in tex_code
     assert r"Phase 1: Due Diligence \& Validation" in tex_code
+    assert r"\definecolor{ObsidianInk}{HTML}{181614}" in tex_code
+    assert r"\definecolor{BrassGold}{HTML}{D4AA50}" in tex_code
+    assert "SteelBlue" not in tex_code
+    assert "#2F5D8F" not in tex_code
+    assert "#161E33" not in tex_code
     assert r"\end{document}" in tex_code
+
+    compiled_pdf = compile_latex_with_pylatex(tex_code)
+    if compiled_pdf is not None:
+        assert compiled_pdf.startswith(b"%PDF")
+        assert len(compiled_pdf) > 5000
 
 
 def test_generate_decision_interactive_pdf_publication_grade(db_session):

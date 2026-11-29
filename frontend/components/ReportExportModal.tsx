@@ -1,32 +1,24 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
-import ModalPortal from "@/components/ModalPortal";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
-  exportDecisionReport,
-  saveDecisionReportExport,
+  X,
+  Download,
+  ExternalLink,
+  Check,
+  Loader2,
+  BookmarkCheck,
+  RotateCw,
+  AlertCircle,
+  FileText,
+} from "lucide-react";
+import {
+  API_BASE_URL,
   downloadDecisionExportBlob,
-  ReportExportResponse,
+  getStoredToken,
+  saveDecisionReportExport,
   SaveReportResponse,
 } from "@/lib/api";
-import {
-  Download,
-  Copy,
-  Check,
-  Save,
-  FileText,
-  AlertCircle,
-  RefreshCw,
-  X,
-  CheckCircle2,
-  FileCode,
-  ExternalLink,
-  Eye,
-  FileCheck2,
-  Braces,
-  BookOpen,
-  Code2,
-} from "lucide-react";
 
 interface ReportExportModalProps {
   decisionId: number;
@@ -36,41 +28,6 @@ interface ReportExportModalProps {
   onReportSaved?: () => void;
 }
 
-type ExportFormat = "pdf" | "markdown" | "json";
-type MarkdownMode = "reading" | "source";
-
-interface FormatMeta {
-  id: ExportFormat;
-  title: string;
-  extension: string;
-  badge: string;
-  description: string;
-}
-
-const FORMATS: FormatMeta[] = [
-  {
-    id: "pdf",
-    title: "Executive PDF dossier",
-    extension: ".pdf",
-    badge: "Typeset dossier",
-    description: "Publication-grade dossier with table of contents, blunder shield, and verified footnotes.",
-  },
-  {
-    id: "markdown",
-    title: "Architectural decision record",
-    extension: ".md",
-    badge: "MADR standard",
-    description: "Git-native architectural record formatted for engineering wikis, Notion, and pull requests.",
-  },
-  {
-    id: "json",
-    title: "Decision telemetry & graph",
-    extension: ".json",
-    badge: "JSON-LD",
-    description: "Complete machine-readable audit trail, weighted scoring matrix, and dependency graph.",
-  },
-];
-
 export default function ReportExportModal({
   decisionId,
   decisionTitle,
@@ -78,532 +35,320 @@ export default function ReportExportModal({
   onClose,
   onReportSaved,
 }: ReportExportModalProps) {
-  const [selectedFormat, setSelectedFormat] = useState<ExportFormat>("pdf");
-  const [markdownMode, setMarkdownMode] = useState<MarkdownMode>("reading");
-
-  // Content states
-  const [report, setReport] = useState<ReportExportResponse | null>(null);
-  const [latexContent, setLatexContent] = useState<string | null>(null);
-  const [jsonContent, setJsonContent] = useState<string | null>(null);
   const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
-
-  // Loading states
-  const [loadingPdf, setLoadingPdf] = useState(false);
-  const [loadingLatex, setLoadingLatex] = useState(false);
-  const [loadingMarkdown, setLoadingMarkdown] = useState(false);
-  const [loadingJson, setLoadingJson] = useState(false);
-
-  // Download states
-  const [downloadingFormat, setDownloadingFormat] = useState<ExportFormat | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [downloading, setDownloading] = useState<boolean>(false);
+  const [saving, setSaving] = useState<boolean>(false);
+  const [savedInfo, setSavedInfo] = useState<SaveReportResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  const pdfUrlRef = useRef<string | null>(null);
+  const blobUrlRef = useRef<string | null>(null);
+  const pdfBlobRef = useRef<Blob | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
-  useEffect(() => {
-    if (isOpen) {
-      loadCompiledPdf();
-      loadMarkdown();
+  const revokeCurrentBlob = useCallback(() => {
+    if (blobUrlRef.current) {
+      URL.revokeObjectURL(blobUrlRef.current);
+      blobUrlRef.current = null;
     }
-    return () => {
-      if (pdfUrlRef.current) {
-        URL.revokeObjectURL(pdfUrlRef.current);
-        pdfUrlRef.current = null;
-      }
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, decisionId]);
+    pdfBlobRef.current = null;
+    setPdfBlobUrl(null);
+  }, []);
 
-  async function loadCompiledPdf() {
-    setLoadingPdf(true);
+  const loadPdfDossier = useCallback(async () => {
+    if (!decisionId) return;
+
+    if (abortRef.current) {
+      abortRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    setLoading(true);
     setError(null);
+    revokeCurrentBlob();
+
     try {
-      if (pdfUrlRef.current) {
-        URL.revokeObjectURL(pdfUrlRef.current);
-        pdfUrlRef.current = null;
+      const token = getStoredToken();
+      const response = await fetch(
+        `${API_BASE_URL}/api/decisions/${decisionId}/export?format=pdf`,
+        {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          signal: controller.signal,
+        }
+      );
+
+      if (!response.ok) {
+        throw new Error(`PDF compilation returned status ${response.status}`);
       }
-      const blob = await downloadDecisionExportBlob(decisionId, "pdf");
+
+      const blob = await response.blob();
+      if (controller.signal.aborted) return;
+
       const url = URL.createObjectURL(blob);
-      pdfUrlRef.current = url;
+      blobUrlRef.current = url;
+      pdfBlobRef.current = blob;
       setPdfBlobUrl(url);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to load compiled PDF dossier");
+      if ((err as { name?: string })?.name === "AbortError") return;
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Unable to compile LaTeX PDF dossier."
+      );
     } finally {
-      setLoadingPdf(false);
-    }
-  }
-
-  async function loadMarkdown() {
-    if (report) return;
-    setLoadingMarkdown(true);
-    try {
-      const data = await exportDecisionReport(decisionId, "markdown");
-      setReport(data);
-    } catch {
-      // Non-critical if markdown fails while PDF is loading
-    } finally {
-      setLoadingMarkdown(false);
-    }
-  }
-
-  async function loadLatexContent() {
-    if (latexContent) return;
-    setLoadingLatex(true);
-    try {
-      const data = await exportDecisionReport(decisionId, "latex");
-      setLatexContent(data.content);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to load LaTeX source");
-    } finally {
-      setLoadingLatex(false);
-    }
-  }
-
-  async function loadJsonContent() {
-    if (jsonContent) return;
-    setLoadingJson(true);
-    try {
-      const data = await exportDecisionReport(decisionId, "json");
-      const text = typeof data.content === "string" ? data.content : JSON.stringify(data, null, 2);
-      setJsonContent(text);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to load JSON telemetry");
-    } finally {
-      setLoadingJson(false);
-    }
-  }
-
-  function handleSelectFormat(fmt: ExportFormat) {
-    setSelectedFormat(fmt);
-    setError(null);
-    if (fmt === "pdf" && !pdfBlobUrl) {
-      loadCompiledPdf();
-    } else if (fmt === "markdown" && !report) {
-      loadMarkdown();
-    } else if (fmt === "json" && !jsonContent) {
-      loadJsonContent();
-    }
-  }
-
-  function handleCopyCurrentContent() {
-    let text = "";
-    if (selectedFormat === "markdown") text = report?.content || "";
-    else if (selectedFormat === "json") text = jsonContent || "";
-
-    if (!text) return;
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2200);
-  }
-
-  function getSafeFilename(extension: string) {
-    const slug = decisionTitle.toLowerCase().replace(/[^a-z0-9_-]/g, "_").slice(0, 35) || "decision";
-    return `${slug}_dossier${extension}`;
-  }
-
-  async function handleDownload(fmt: ExportFormat) {
-    setDownloadingFormat(fmt);
-    setError(null);
-    try {
-      let blob: Blob;
-      let filename = "";
-
-      if (fmt === "pdf") {
-        blob = await downloadDecisionExportBlob(decisionId, "pdf");
-        filename = getSafeFilename(".pdf");
-      } else if (fmt === "markdown") {
-        if (report?.content) {
-          blob = new Blob([report.content], { type: "text/markdown;charset=utf-8" });
-        } else {
-          blob = await downloadDecisionExportBlob(decisionId, "markdown");
-        }
-        filename = getSafeFilename(".md");
-      } else {
-        blob = await downloadDecisionExportBlob(decisionId, "json");
-        filename = getSafeFilename(".json");
+      if (!controller.signal.aborted) {
+        setLoading(false);
       }
+    }
+  }, [decisionId, revokeCurrentBlob]);
 
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = filename;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
+  useEffect(() => {
+    if (!isOpen) {
+      if (abortRef.current) {
+        abortRef.current.abort();
+        abortRef.current = null;
+      }
+      revokeCurrentBlob();
+      setSavedInfo(null);
+      setError(null);
+      return;
+    }
+
+    loadPdfDossier();
+
+    return () => {
+      if (abortRef.current) {
+        abortRef.current.abort();
+      }
+      revokeCurrentBlob();
+    };
+  }, [isOpen, decisionId, loadPdfDossier, revokeCurrentBlob]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen, onClose]);
+
+  if (!isOpen) return null;
+
+  const slugTitle =
+    decisionTitle
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 48) || `decision_${decisionId}`;
+  const downloadFilename = `${slugTitle}_executive_dossier.pdf`;
+  const recordTag = `DEC-${String(decisionId).padStart(4, "0")}`;
+
+  async function handleDownloadPdf() {
+    setDownloading(true);
+    setError(null);
+    try {
+      const blob =
+        pdfBlobRef.current ||
+        (await downloadDecisionExportBlob(decisionId, "pdf"));
+      const tempUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = tempUrl;
+      a.download = downloadFilename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(tempUrl), 1000);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : `Export download failed for ${fmt.toUpperCase()}`);
+      setError(
+        err instanceof Error ? err.message : "Failed to download PDF dossier."
+      );
     } finally {
-      setDownloadingFormat(null);
+      setDownloading(false);
     }
   }
 
-  function handleOpenOverleaf() {
-    if (!latexContent) return;
-    const form = document.createElement("form");
-    form.method = "POST";
-    form.action = "https://www.overleaf.com/docs";
-    form.target = "_blank";
-    const input = document.createElement("input");
-    input.type = "hidden";
-    input.name = "snip";
-    input.value = latexContent;
-    form.appendChild(input);
-    document.body.appendChild(form);
-    form.submit();
-    document.body.removeChild(form);
-  }
-
-  async function handleSaveToAttachments() {
+  async function handleSaveToLibrary() {
     setSaving(true);
     setError(null);
-    setSuccessMsg(null);
     try {
-      const res: SaveReportResponse = await saveDecisionReportExport(decisionId);
-      setSuccessMsg(`Dossier saved to attachments: ${res.filename}`);
-      if (onReportSaved) {
-        onReportSaved();
-      }
+      const res = await saveDecisionReportExport(decisionId);
+      setSavedInfo(res);
+      onReportSaved?.();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to save dossier to attachments library");
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Failed to save PDF dossier to Document Library."
+      );
     } finally {
       setSaving(false);
     }
   }
 
-  if (!isOpen) return null;
-
   return (
-    <ModalPortal>
-      <div className="fixed inset-0 z-[9999] bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto animate-fadeIn">
-        <div className="bg-[var(--bg-surface)] text-[var(--ink)] rounded-2xl border border-[var(--border)] shadow-2xl max-w-6xl w-full max-h-[92vh] flex flex-col overflow-hidden my-auto">
-          {/* Header */}
-          <div className="p-4 sm:p-5 border-b border-[var(--border)] flex items-center justify-between gap-4 bg-[var(--bg-page)]/40">
-            <div>
-              <div className="flex items-center gap-2.5">
-                <span className="p-1.5 rounded-lg bg-[var(--bg-surface)] text-[var(--accent)] border border-[var(--border)] shadow-2xs">
-                  <FileCheck2 className="w-5 h-5" />
-                </span>
-                <h3 className="text-base sm:text-lg font-serif font-bold text-[var(--ink)] tracking-tight">
-                  Export decision dossier
-                </h3>
-              </div>
-              <p className="text-xs text-[var(--ink-secondary)] mt-1">
-                Review and download your architectural decision across publication and developer formats.
-              </p>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#181614]/75 backdrop-blur-xs p-3 sm:p-6"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="export-pdf-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="relative w-full max-w-5xl h-[90vh] flex flex-col bg-[#F2ECE0] dark:bg-[#181614] border border-[#CFC7B2] dark:border-[#38332C] rounded-[4px] shadow-[0_28px_70px_rgba(12,10,8,0.45)] overflow-hidden">
+        {/* Top Archival Modal Header */}
+        <div className="flex items-start sm:items-center justify-between gap-4 px-5 sm:px-6 py-4 bg-[#FAF6EC] dark:bg-[#1C1917] border-b border-[#CFC7B2] dark:border-[#38332C] shrink-0">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 text-[11px] font-mono uppercase tracking-[0.14em] text-[#75581F] dark:text-[#D4AA50]">
+              <span>Executive PDF Dossier</span>
+              <span className="opacity-50">&middot;</span>
+              <span>LaTeX Typeset</span>
+              <span className="opacity-50">&middot;</span>
+              <span>{recordTag}</span>
             </div>
+            <h2
+              id="export-pdf-modal-title"
+              className="mt-1 font-serif text-lg sm:text-xl font-medium text-[#181614] dark:text-[#FAF6EC] truncate"
+              title={decisionTitle}
+            >
+              {decisionTitle}
+            </h2>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={loadPdfDossier}
+              disabled={loading}
+              title="Recompile PDF preview"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#6E655A] hover:text-[#181614] dark:text-[#A89F91] dark:hover:text-[#FAF6EC] bg-[#EDE5D5]/70 hover:bg-[#E5DEC9] dark:bg-[#221F1C] dark:hover:bg-[#2E2924] border border-[#CFC7B2] dark:border-[#38332C] rounded-[3px] transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              <RotateCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+              <span className="hidden sm:inline">Recompile</span>
+            </button>
+
+            {pdfBlobUrl && (
+              <a
+                href={pdfBlobUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#75581F] dark:text-[#D4AA50] bg-[#EDE5D5]/70 hover:bg-[#E5DEC9] dark:bg-[#221F1C] dark:hover:bg-[#2E2924] border border-[#CFC7B2] dark:border-[#38332C] rounded-[3px] transition-colors"
+                title="Open PDF in new tab"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Fullscreen</span>
+              </a>
+            )}
 
             <button
+              type="button"
               onClick={onClose}
-              className="w-8 h-8 rounded-full bg-[var(--bg-surface)] hover:bg-[var(--bg-page)] text-[var(--ink)] flex items-center justify-center border border-[var(--border)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
-              title="Close modal"
-              aria-label="Close modal"
+              aria-label="Close export modal"
+              className="p-1.5 text-[#6E655A] hover:text-[#181614] dark:text-[#A89F91] dark:hover:text-[#FAF6EC] hover:bg-[#E5DEC9] dark:hover:bg-[#2E2924] border border-transparent hover:border-[#CFC7B2] dark:hover:border-[#38332C] rounded-[3px] transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
+        </div>
 
-          {/* Feedback Banners */}
-          {error && (
-            <div className="mx-4 sm:mx-6 mt-3 p-3 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-500 text-xs flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{error}</span>
+        {/* Full-Bleed Paper Preview Stage */}
+        <div className="flex-1 min-h-0 bg-[#E5DEC9] dark:bg-[#12100E] p-3 sm:p-5 flex flex-col">
+          {loading ? (
+            <div className="flex-1 flex flex-col items-center justify-center bg-[#FAF6EC] dark:bg-[#1C1917] border border-[#CFC7B2] dark:border-[#38332C] rounded-[3px] px-6 text-center">
+              <div className="w-11 h-11 rounded-[3px] border border-[#8F6E2A]/40 dark:border-[#D4AA50]/40 bg-[#F2ECE0] dark:bg-[#221F1C] flex items-center justify-center mb-4">
+                <Loader2 className="w-5 h-5 animate-spin text-[#8F6E2A] dark:text-[#D4AA50]" />
               </div>
-              <button
-                onClick={() => handleSelectFormat(selectedFormat)}
-                className="text-xs font-semibold underline ml-3 flex items-center gap-1 hover:opacity-80 cursor-pointer"
-              >
-                <RefreshCw className="w-3 h-3" /> Retry
-              </button>
+              <p className="font-serif text-lg font-medium text-[#181614] dark:text-[#FAF6EC]">
+                Compiling LaTeX PDF Dossier
+              </p>
+              <p className="mt-1.5 text-xs text-[#6E655A] dark:text-[#A89F91] max-w-md">
+                Typesetting A4 archival brief with executive synthesis, Blunder Shield receipt, decision matrix, and grounded citations.
+              </p>
             </div>
-          )}
-          {successMsg && (
-            <div className="mx-4 sm:mx-6 mt-3 p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-xs flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>{successMsg}</span>
-              </div>
-              <button onClick={() => setSuccessMsg(null)} className="hover:opacity-80 ml-3 cursor-pointer">
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-
-          {/* Split Workbench Body */}
-          <div className="flex-1 flex flex-col md:flex-row overflow-hidden min-h-[500px]">
-            {/* Left Column: Format Deck */}
-            <div className="w-full md:w-80 shrink-0 border-b md:border-b-0 md:border-r border-[var(--border)] bg-[var(--bg-page)]/30 p-4 space-y-2.5 overflow-y-auto flex flex-col justify-between">
-              <div className="space-y-2">
-                <span className="block text-[15px] font-mono text-[var(--ink-secondary)] font-semibold uppercase tracking-wider mb-1">
-                  Export formats
-                </span>
-                {FORMATS.map((fmt) => {
-                  const isSelected = selectedFormat === fmt.id;
-                  const isDownloading = downloadingFormat === fmt.id;
-
-                  return (
-                    <div
-                      key={fmt.id}
-                      onClick={() => handleSelectFormat(fmt.id)}
-                      className={`p-3 rounded-xl border text-left transition-colors cursor-pointer relative ${
-                        isSelected
-                          ? "bg-[var(--bg-surface)] border-[var(--accent)] shadow-xs"
-                          : "bg-[var(--bg-surface)]/60 border-[var(--border)] hover:bg-[var(--bg-surface)] text-[var(--ink-secondary)]"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2 mb-1">
-                        <span className={`text-xs font-semibold ${isSelected ? "text-[var(--ink)]" : "text-[var(--ink-secondary)]"}`}>
-                          {fmt.title}
-                        </span>
-                        <span className="text-[14px] font-mono px-1.5 py-0.5 rounded border border-[var(--border)] bg-[var(--bg-page)] text-[var(--ink-secondary)]">
-                          {fmt.extension}
-                        </span>
-                      </div>
-                      <p className="text-[15px] text-[var(--ink-secondary)] leading-relaxed mb-2.5">
-                        {fmt.description}
-                      </p>
-                      <div className="flex items-center justify-between pt-2 border-t border-[var(--border)]/60 text-xs">
-                        <span className="text-[14px] text-[var(--ink-tertiary)] font-mono">
-                          {fmt.badge}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDownload(fmt.id);
-                          }}
-                          disabled={isDownloading}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer ${
-                            isSelected
-                              ? "bg-[var(--accent)] text-white hover:opacity-90 shadow-2xs"
-                              : "bg-[var(--bg-page)] hover:bg-[var(--border)] text-[var(--ink)] border border-[var(--border)]"
-                          }`}
-                        >
-                          <Download className="w-3 h-3" />
-                          <span>{isDownloading ? "Downloading..." : `Download ${fmt.extension}`}</span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* Save to attachments permanent action */}
-              <div className="pt-3 border-t border-[var(--border)]">
-                <button
-                  type="button"
-                  onClick={handleSaveToAttachments}
-                  disabled={saving}
-                  className="w-full py-2 px-3 rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] hover:bg-[var(--bg-page)] text-[var(--ink)] text-xs font-semibold flex items-center justify-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer shadow-2xs disabled:opacity-50"
-                >
-                  <Save className="w-3.5 h-3.5 text-[var(--accent)]" />
-                  <span>{saving ? "Saving to documents..." : "Save dossier to documents library"}</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Right Column: Live Artifact Canvas */}
-            <div className="flex-1 flex flex-col bg-[var(--bg-surface)] min-w-0 overflow-hidden">
-              {/* Context Bar */}
-              <div className="px-5 py-3 border-b border-[var(--border)] bg-[var(--bg-page)]/20 flex flex-wrap items-center justify-between gap-3 text-xs">
-                <div className="flex items-center gap-2">
-                  <span className="font-semibold text-[var(--ink)]">
-                    {FORMATS.find((f) => f.id === selectedFormat)?.title}
-                  </span>
-                  <span className="text-[14px] font-mono px-2 py-0.5 rounded-full bg-[var(--bg-surface)] text-[var(--ink-secondary)] border border-[var(--border)]">
-                    {FORMATS.find((f) => f.id === selectedFormat)?.badge}
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  {/* Contextual actions based on active format */}
-                  {selectedFormat === "pdf" && (
-                    <>
-                      {pdfBlobUrl && (
-                        <a
-                          href={pdfBlobUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] hover:bg-[var(--bg-page)] text-[var(--ink)] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" />
-                          <span>Open fullscreen</span>
-                        </a>
-                      )}
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          if (!latexContent) await loadLatexContent();
-                          handleOpenOverleaf();
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-semibold hover:bg-emerald-500/20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 cursor-pointer"
-                        title="Open document directly in Overleaf (Cloud LaTeX)"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>Open in Overleaf</span>
-                      </button>
-                    </>
-                  )}
-
-                  {selectedFormat === "markdown" && (
-                    <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] p-0.5 shadow-2xs">
-                      <button
-                        type="button"
-                        onClick={() => setMarkdownMode("reading")}
-                        className={`px-2.5 py-1 rounded text-xs transition-colors cursor-pointer flex items-center gap-1 ${
-                          markdownMode === "reading"
-                            ? "bg-[var(--accent)] text-white font-semibold shadow-2xs"
-                            : "text-[var(--ink-secondary)] hover:text-[var(--ink)]"
-                        }`}
-                      >
-                        <span>Reading view</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setMarkdownMode("source")}
-                        className={`px-2.5 py-1 rounded text-xs transition-colors cursor-pointer flex items-center gap-1 ${
-                          markdownMode === "source"
-                            ? "bg-[var(--accent)] text-white font-semibold shadow-2xs"
-                            : "text-[var(--ink-secondary)] hover:text-[var(--ink)]"
-                        }`}
-                      >
-                        <Code2 className="w-3 h-3" />
-                        <span>Raw source</span>
-                      </button>
-                    </div>
-                  )}
-
-                  {selectedFormat !== "pdf" && (
-                    <button
-                      type="button"
-                      onClick={handleCopyCurrentContent}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] hover:bg-[var(--bg-page)] text-[var(--ink)] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
-                    >
-                      {copied ? (
-                        <>
-                          <Check className="w-3.5 h-3.5 text-emerald-600" />
-                          <span className="text-emerald-600">Copied!</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3.5 h-3.5 text-[var(--ink-secondary)]" />
-                          <span>Copy content</span>
-                        </>
-                      )}
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => handleDownload(selectedFormat)}
-                    disabled={downloadingFormat === selectedFormat}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[var(--accent)] hover:opacity-90 text-white font-bold transition-opacity shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>
-                      {downloadingFormat === selectedFormat
-                        ? "Downloading..."
-                        : `Download ${FORMATS.find((f) => f.id === selectedFormat)?.extension}`}
-                    </span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Viewer Area */}
-              <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-[var(--bg-page)]/20">
-                {selectedFormat === "pdf" ? (
-                  loadingPdf ? (
-                    <div className="py-28 text-center space-y-3">
-                      <div className="animate-spin w-8 h-8 border-2 border-[var(--accent)] border-t-transparent rounded-full mx-auto" />
-                      <p className="text-xs text-[var(--ink-secondary)] font-medium">
-                        Compiling publication-grade LaTeX PDF dossier...
-                      </p>
-                    </div>
-                  ) : pdfBlobUrl ? (
-                    <div className="w-full h-[620px] rounded-xl border border-[var(--border)] overflow-hidden shadow-inner bg-black/5">
-                      <iframe
-                        src={`${pdfBlobUrl}#toolbar=1&navpanes=0&view=FitH`}
-                        className="w-full h-full border-0"
-                        title="Compiled LaTeX PDF Dossier"
-                      />
-                    </div>
-                  ) : (
-                    <div className="py-24 text-center text-xs text-[var(--ink-secondary)] space-y-3">
-                      <p>Preview not available in this browser session.</p>
-                      <button
-                        type="button"
-                        onClick={() => handleDownload("pdf")}
-                        className="px-4 py-2 rounded-lg bg-[var(--accent)] text-white font-bold cursor-pointer"
-                      >
-                        Download PDF directly
-                      </button>
-                    </div>
-                  )
-                ) : selectedFormat === "markdown" ? (
-                  loadingMarkdown ? (
-                    <div className="py-28 text-center space-y-3">
-                      <div className="animate-spin w-8 h-8 border-2 border-[var(--accent)] border-t-transparent rounded-full mx-auto" />
-                      <p className="text-xs text-[var(--ink-secondary)] font-medium">
-                        Loading Markdown record...
-                      </p>
-                    </div>
-                  ) : report?.content ? (
-                    markdownMode === "reading" ? (
-                      <div className="prose prose-slate dark:prose-invert max-w-none text-xs sm:text-sm bg-[var(--bg-surface)] p-6 sm:p-8 rounded-xl border border-[var(--border)] shadow-xs leading-relaxed whitespace-pre-wrap font-sans text-[var(--ink)]">
-                        {report.content}
-                      </div>
-                    ) : (
-                      <pre className="font-mono text-xs bg-[#11100F] text-[#EDE8DE] p-5 sm:p-6 rounded-xl overflow-x-auto whitespace-pre leading-relaxed shadow-inner border border-[var(--border)] max-h-[620px]">
-                        {report.content}
-                      </pre>
-                    )
-                  ) : (
-                    <div className="py-24 text-center text-xs text-[var(--ink-secondary)]">
-                      No markdown report found.
-                    </div>
-                  )
-                ) : selectedFormat === "json" ? (
-                  loadingJson ? (
-                    <div className="py-28 text-center space-y-3">
-                      <div className="animate-spin w-8 h-8 border-2 border-[var(--accent)] border-t-transparent rounded-full mx-auto" />
-                      <p className="text-xs text-[var(--ink-secondary)] font-medium">
-                        Formatting telemetry JSON graph...
-                      </p>
-                    </div>
-                  ) : jsonContent ? (
-                    <pre className="font-mono text-xs bg-[#11100F] text-[#EDE8DE] p-5 sm:p-6 rounded-xl overflow-x-auto whitespace-pre leading-relaxed shadow-inner border border-[var(--border)] max-h-[620px]">
-                      {jsonContent}
-                    </pre>
-                  ) : (
-                    <div className="py-24 text-center text-xs text-[var(--ink-secondary)]">
-                      No telemetry graph available.
-                    </div>
-                  )
-                ) : null}
-              </div>
-            </div>
-          </div>
-
-          {/* Clean Footer */}
-          <div className="p-3.5 bg-[var(--bg-page)]/50 border-t border-[var(--border)] flex items-center justify-between text-xs text-[var(--ink-secondary)]">
-            <span className="text-[15px] font-mono">
-              DecisionLens intelligence dossier • Verified audit trail
-            </span>
-            <div className="flex items-center gap-2">
+          ) : error ? (
+            <div className="flex-1 flex flex-col items-center justify-center bg-[#FAF6EC] dark:bg-[#1C1917] border border-[#991B1B]/40 rounded-[3px] px-6 text-center">
+              <AlertCircle className="w-7 h-7 text-[#991B1B] dark:text-[#F87171] mb-3" />
+              <p className="font-serif text-base font-medium text-[#181614] dark:text-[#FAF6EC]">
+                PDF Compilation Error
+              </p>
+              <p className="mt-1 text-xs text-[#6E655A] dark:text-[#A89F91] max-w-md">
+                {error}
+              </p>
               <button
                 type="button"
-                onClick={onClose}
-                className="px-4 py-1.5 bg-[var(--bg-surface)] hover:bg-[var(--border)] text-[var(--ink)] font-semibold rounded-lg border border-[var(--border)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
+                onClick={loadPdfDossier}
+                className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#181614] text-[#FAF6EC] dark:bg-[#D4AA50] dark:text-[#181614] rounded-[3px] cursor-pointer"
               >
-                Close
+                <RotateCw className="w-3.5 h-3.5" />
+                <span>Retry PDF Build</span>
               </button>
             </div>
+          ) : pdfBlobUrl ? (
+            <div className="flex-1 min-h-0 bg-[#FAF6EC] dark:bg-[#1C1917] border border-[#BFB6A0] dark:border-[#38332C] rounded-[2px] shadow-[0_14px_38px_rgba(24,22,20,0.18)] overflow-hidden">
+              <iframe
+                src={`${pdfBlobUrl}#toolbar=1&navpanes=0&view=FitH`}
+                title={`${decisionTitle} — Executive PDF Dossier`}
+                className="w-full h-full border-0 bg-[#FAF6EC]"
+              />
+            </div>
+          ) : null}
+        </div>
+
+        {/* Unified Bottom Action Bar */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 sm:px-6 py-3.5 bg-[#FAF6EC] dark:bg-[#1C1917] border-t border-[#CFC7B2] dark:border-[#38332C] shrink-0">
+          <div className="flex items-center gap-2 text-xs min-w-0">
+            {savedInfo ? (
+              <span className="inline-flex items-center gap-1.5 font-medium text-[#166534] dark:text-[#6EE7B7] truncate">
+                <Check className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  Saved to Document Library ({savedInfo.pdf_filename || savedInfo.filename})
+                </span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-[#6E655A] dark:text-[#A89F91] truncate">
+                <FileText className="w-3.5 h-3.5 text-[#8F6E2A] dark:text-[#D4AA50] shrink-0" />
+                <span className="truncate">
+                  A4 Publication Dossier &middot; Bookmarks &amp; Grounded Footnotes
+                </span>
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center justify-end gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleSaveToLibrary}
+              disabled={saving || loading}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#26211B] dark:text-[#F0EAE1] bg-[#EDE5D5] hover:bg-[#E5DEC9] dark:bg-[#221F1C] dark:hover:bg-[#2E2924] border border-[#CFC7B2] dark:border-[#38332C] rounded-[3px] transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              {saving ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : savedInfo ? (
+                <Check className="w-3.5 h-3.5 text-[#166534] dark:text-[#6EE7B7]" />
+              ) : (
+                <BookmarkCheck className="w-3.5 h-3.5 text-[#75581F] dark:text-[#D4AA50]" />
+              )}
+              <span>{saving ? "Saving..." : savedInfo ? "Saved" : "Save to Library"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDownloadPdf}
+              disabled={downloading || loading || !pdfBlobUrl}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#FAF6EC] dark:text-[#181614] bg-[#181614] hover:bg-[#2E2924] dark:bg-[#D4AA50] dark:hover:bg-[#E5BE64] border border-[#181614] dark:border-[#D4AA50] rounded-[3px] transition-colors disabled:opacity-50 cursor-pointer shadow-2xs"
+            >
+              {downloading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              <span>{downloading ? "Preparing..." : "Download .pdf"}</span>
+            </button>
           </div>
         </div>
       </div>
-    </ModalPortal>
+    </div>
   );
 }

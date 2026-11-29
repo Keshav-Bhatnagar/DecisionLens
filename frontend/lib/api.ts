@@ -1439,6 +1439,8 @@ export interface ReportExportResponse {
 export interface SaveReportResponse {
   attachment_id: number;
   filename: string;
+  pdf_filename?: string;
+  latex_filename?: string;
   file_size: number;
   content: string;
   created_at: string;

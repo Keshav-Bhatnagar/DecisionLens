@@ -155,10 +155,10 @@ export default function DecisionInspector({
               type="button"
               onClick={onOpenExport}
               className="px-3 py-2.5 bg-[#F4F0E6] hover:bg-[#E5DEC9] dark:bg-[#181614] dark:hover:bg-[#2A2622] text-[#1d1d1b] dark:text-[#F0EAE1] border border-[#cfc7b2] dark:border-[#38332C] text-xs font-bold uppercase tracking-wider rounded-none transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
-              title="Export Executive ADR Brief"
+              title="Export LaTeX PDF Dossier"
             >
               <Share2 className="w-3.5 h-3.5" />
-              <span>Export</span>
+              <span>Export PDF</span>
             </button>
           </div>
 
