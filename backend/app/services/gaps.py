@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models import Decision
-from app.schemas import GapItem, GapsResponse
+from app.schemas import GapItem, GapQuickOption, GapsResponse
 from app.services.ai import ai_service, get_llm_client_and_model, call_gemini_direct_rest
 from app.services.structuring import assemble_decision_input_context
 
@@ -136,6 +136,7 @@ Assign one of: CONTEXT, CONSTRAINT, GOAL, PREFERENCE, ELIGIBILITY, REQUIREMENT, 
 - affected_options: Stated alternatives affected by this uncertainty (empty list if no explicit options exist).
 - affected_dimensions: Decision dimensions affected (especially for diagnosis/strategy problems).
 - dependencies: IDs of prerequisite gaps that should be resolved first.
+- quick_options: 2-3 concise, mutually distinct quick-pick stances tailored strictly to THIS question (never generic "Conservative Baseline" or "Contingency Buffer", and never fabricate unverified external facts—offer realistic scale/threshold tiers or an "Unverified — Verify First" option).
 
 ================================================================================
 OUTPUT JSON SCHEMA:
@@ -153,6 +154,13 @@ OUTPUT JSON SCHEMA:
       "affected_options": ["Option A", "Option B"],
       "affected_dimensions": ["Dimension 1"],
       "recommended_resolution_method": "ask_user/web_research",
+      "quick_options": [
+        {
+          "label": "Concrete Stance / Tier",
+          "description": "What this choice implies for the decision",
+          "answer_text": "Grounded 1-sentence resolution text saved if chosen"
+        }
+      ],
       "dependencies": [],
       "derived_from": ["decision_context", "stage_2_pro", "stage_2_assumption"],
       "discovery_reason": "Contextual justification explaining why this gap was discovered...",
@@ -161,6 +169,253 @@ OUTPUT JSON SCHEMA:
   ]
 }
 """
+
+
+def build_quick_options_for_gap(
+    question: str,
+    reason: str = "",
+    gap_type: str = "REQUIREMENT",
+    resolution_method: str = "ask_user",
+    affected_options: Optional[List[str]] = None,
+) -> List[GapQuickOption]:
+    """
+    Derive 2-3 question-specific quick resolution choices tailored to the gap topic,
+    gap_type, and resolution method without inventing false external facts.
+    """
+    combined = f"{question} {reason}".lower()
+    method = (resolution_method or "ask_user").strip().lower()
+    gtype = (gap_type or "REQUIREMENT").strip().upper()
+    opts = [str(o).strip() for o in (affected_options or []) if str(o).strip()]
+
+    if any(k in combined for k in ("traffic", "surge", "spike", "peak", "concurrency", "throughput", "workload", "exam", "load")):
+        return [
+            GapQuickOption(
+                label="Moderate Burst (2x-3x Peak)",
+                description="Predictable periodic spikes; tuned single database and connection pooling stay viable.",
+                answer_text="Expected peak surge is ~2x-3x baseline; tuned PostgreSQL with connection pooling handles the load without immediate caching migration.",
+            ),
+            GapQuickOption(
+                label="Heavy Surge (5x-10x+ Burst)",
+                description="Sharp simultaneous deadlines demand caching (e.g., Redis) or horizontal read scaling.",
+                answer_text="Expected peak surge hits 5x-10x+ during deadlines; dedicated caching (Redis) and read scaling are required to avoid saturation.",
+            ),
+            GapQuickOption(
+                label="Unmeasured — Load Test Needed",
+                description="Actual spike multiplier is unknown; gate infrastructure changes on a load test first.",
+                answer_text="Peak traffic multiplier is unbenchmarked; run a targeted load test before committing to extra caching or cluster infrastructure.",
+            ),
+        ]
+
+    if any(k in combined for k in ("bottleneck", "compute", "database", "network", "storage", "query", "cache", "redis", "postgres")):
+        return [
+            GapQuickOption(
+                label="Database & Query Contention",
+                description="Slow SQL queries, lock contention, or connection pool saturation are the primary bottleneck.",
+                answer_text="Primary bottleneck is database queries and connection pooling; prioritize indexing, pooling, and read caching.",
+            ),
+            GapQuickOption(
+                label="Compute, Memory & Worker CPU",
+                description="Application workers exhaust CPU/RAM under concurrent execution.",
+                answer_text="Primary bottleneck is application compute and worker saturation; prioritize async workers and horizontal scaling.",
+            ),
+            GapQuickOption(
+                label="Mixed / Profiling Required",
+                description="Root component isn't isolated yet; gather APM/query telemetry before provisioning hardware.",
+                answer_text="Bottleneck layer is not yet isolated across DB vs. compute; run telemetry profiling first before architectural changes.",
+            ),
+        ]
+
+    if any(k in combined for k in ("dpdp", "gdpr", "privacy", "security", "compliance", "sla", "uptime", "recovery", "migration", "residency", "breach")):
+        return [
+            GapQuickOption(
+                label="Strict Compliance & High Uptime (99.9%+)",
+                description="Data residency, 72h breach SLA, and strict high-availability guarantees are non-negotiable.",
+                answer_text="Mandatory strict compliance: enforce in-region data residency, binding DPA/breach SLA, and >=99.9% uptime with zero-loss rollback.",
+            ),
+            GapQuickOption(
+                label="Standard Governance & Scheduled Window",
+                description="Standard vendor security review and planned maintenance windows are acceptable.",
+                answer_text="Standard enterprise security and scheduled cutover windows are acceptable provided contractual data ownership holds.",
+            ),
+            GapQuickOption(
+                label="Security/Legal Audit Required First",
+                description="Hold final sign-off until security and compliance sign off on vendor terms.",
+                answer_text="Compliance thresholds are pending legal/security review; gate vendor selection on DPA and recovery audit clearance.",
+            ),
+        ]
+
+    if any(k in combined for k in ("budget", "cost", "pricing", "spend", "capital", "capex", "margin", "fee", "tco", "roi", "runway")):
+        return [
+            GapQuickOption(
+                label="Strict Fixed Budget Ceiling",
+                description="Reject options that exceed current allocated spend or recurring operating caps.",
+                answer_text="Enforce strict hard ceiling within existing budget; eliminate options with recurring cost spikes or unapproved add-ons.",
+            ),
+            GapQuickOption(
+                label="ROI-Justified Growth Spend",
+                description="Approve higher upfront or monthly spend only if net margin/savings pay back inside 2 quarters.",
+                answer_text="Flexible budget permitted only where measurable engineering savings or revenue ROI clearly pay back the higher cost within 1-2 quarters.",
+            ),
+            GapQuickOption(
+                label="Full TCO Breakdown Pending",
+                description="Hidden licensing, egress, or maintenance fees need verification before picking.",
+                answer_text="Acceptable TCO ceiling is unverified; require itemized licensing, egress, and maintenance costs before final commitment.",
+            ),
+        ]
+
+    if any(k in combined for k in ("timeline", "deadline", "when", "date", "schedule", "duration", "rollout", "weeks", "months", "time horizon")):
+        return [
+            GapQuickOption(
+                label="Urgent Target (<= 2-4 Weeks)",
+                description="Immediate go-live constraint; eliminate multi-month rewrites or slow procurement.",
+                answer_text="Strict near-term execution deadline within 2-4 weeks; only fast, low-risk options fit the delivery window.",
+            ),
+            GapQuickOption(
+                label="Phased Rollout (1-3 Months)",
+                description="Milestone-driven staged rollout is viable without rushing high-risk cuts.",
+                answer_text="Phased rollout over 1-3 months is acceptable, prioritizing safe staged delivery and stability over overnight launches.",
+            ),
+            GapQuickOption(
+                label="Flexible Date — Quality First",
+                description="No hard external launch lock; prioritize long-term durability over rushed speed.",
+                answer_text="Delivery date is flexible; optimize for long-term architectural maintainability rather than an arbitrary short deadline.",
+            ),
+        ]
+
+    if any(k in combined for k in ("team", "bandwidth", "headcount", "capacity", "skill", "hiring", "maintenance", "engineer", "owner")):
+        return [
+            GapQuickOption(
+                label="Keep Within Existing Team Bandwidth",
+                description="No new hiring or dedicated SRE; solution must remain maintainable by current engineers.",
+                answer_text="Solution must be operated comfortably by current team bandwidth with zero extra specialized headcount.",
+            ),
+            GapQuickOption(
+                label="Invest in Upskilling / Managed Support",
+                description="Team can adopt new tooling via vendor support or planned onboarding allocation.",
+                answer_text="Managed vendor support or structured team training will cover operational gaps within the rollout plan.",
+            ),
+            GapQuickOption(
+                label="Assess Engineering Toil Impact First",
+                description="Run a sprint sizing check with engineering before committing operational overhead.",
+                answer_text="True team bandwidth impact is unverified; audit ongoing sprint maintenance toil before selecting high-complexity options.",
+            ),
+        ]
+
+    if method == "web_research":
+        return [
+            GapQuickOption(
+                label="Fetch Live Web Benchmark",
+                description="External market/pricing data shouldn't be guessed—run 'Fetch web benchmark' above.",
+                answer_text="Pending external empirical benchmark; rely on verified primary documentation or live web research before deciding.",
+            ),
+            GapQuickOption(
+                label="Already Verified in Internal Docs",
+                description="Our uploaded spec or vendor quote already covers this benchmark internally.",
+                answer_text="Verified internally from existing documentation; rely on attached internal specs and treat unverified external figures with caution.",
+            ),
+            GapQuickOption(
+                label="Flag External Claim as Unverified Risk",
+                description="No reliable data exists yet; explicitly penalize unverified vendor promises in scoring.",
+                answer_text="External evidence remains unverified; treat claimed metrics as unconfirmed risk during option scoring.",
+            ),
+        ]
+
+    if len(opts) >= 2 and any(k in combined for k in ("compare", "trade-off", "tradeoff", "criteria", "priority", "differenti", "better")):
+        a_name = opts[0][:32]
+        b_name = opts[1][:32]
+        return [
+            GapQuickOption(
+                label=f"Weight Favoring {a_name}",
+                description=f"Prioritize the speed/reliability strengths aligned with {a_name}.",
+                answer_text=f"Key trade-off weights favor strengths represented by {opts[0]} over secondary convenience.",
+            ),
+            GapQuickOption(
+                label=f"Weight Favoring {b_name}",
+                description=f"Prioritize the long-term capabilities aligned with {b_name}.",
+                answer_text=f"Key trade-off weights favor capabilities represented by {opts[1]}.",
+            ),
+            GapQuickOption(
+                label="Balanced Evidence Trial First",
+                description="Run a focused side-by-side validation before tilting priority weights.",
+                answer_text="Neither path is cleanly proven yet; require side-by-side benchmark criteria before locking final preference weights.",
+            ),
+        ]
+
+    # Dynamic domain/type fallback referencing exact gap classification
+    if gtype in ("CONSTRAINT", "RISK", "QUANTITATIVE"):
+        return [
+            GapQuickOption(
+                label="Enforce Strict Guardrail Boundary",
+                description="Treat this unknown as a hard constraint that options must explicitly satisfy.",
+                answer_text="Enforce strict threshold/guardrail compliance here; any option unable to prove bounds is penalized.",
+            ),
+            GapQuickOption(
+                label="Accept Managed / Mitigated Risk",
+                description="Proceed with explicit monitoring, rollback triggers, and mitigation safeguards.",
+                answer_text="Accept bounded risk provided concrete monitoring alerts and rollback mitigations are added to the roadmap.",
+            ),
+            GapQuickOption(
+                label="Hold Pending Direct Measurement",
+                description="Mark this parameter as conditional until concrete numbers are gathered.",
+                answer_text="Parameter remains unmeasured; flag decision as conditional pending verified metrics.",
+            ),
+        ]
+
+    return [
+        GapQuickOption(
+            label="Must-Have Core Requirement",
+            description="Treat this parameter as non-negotiable in ranking candidate options.",
+            answer_text="Treat this requirement as mandatory decision criteria when comparing and scoring alternatives.",
+        ),
+        GapQuickOption(
+            label="Nice-to-Have Secondary Trade-Off",
+            description="Consider it helpful, but secondary to top cost, speed, and reliability goals.",
+            answer_text="Treat this criterion as secondary preference rather than a hard blocker.",
+        ),
+        GapQuickOption(
+            label="Unresolved — Clarify Before Sign-Off",
+            description="Keep this question flagged as an active pre-commit verification item.",
+            answer_text="Evidence remains incomplete; track this item as a required verification gate prior to final commitment.",
+        ),
+    ]
+
+
+def normalize_quick_options(
+    raw_options: Any,
+    question: str,
+    reason: str = "",
+    gap_type: str = "REQUIREMENT",
+    resolution_method: str = "ask_user",
+    affected_options: Optional[List[str]] = None,
+) -> List[GapQuickOption]:
+    """Validate LLM-provided quick_options or dynamically derive tailored options."""
+    cleaned: List[GapQuickOption] = []
+    banned = {"conservative baseline", "add contingency buffer"}
+    if isinstance(raw_options, list):
+        for opt in raw_options[:3]:
+            if not isinstance(opt, dict):
+                continue
+            label = str(opt.get("label") or "").strip()[:80]
+            desc = str(opt.get("description") or "").strip()[:220]
+            ans = str(opt.get("answer_text") or "").strip()[:400]
+            if not label or label.lower() in banned:
+                continue
+            cleaned.append(
+                GapQuickOption(
+                    label=label,
+                    description=desc or label,
+                    answer_text=ans or f"{label}: {desc}" if desc else label,
+                )
+            )
+    if len(cleaned) >= 2:
+        return cleaned
+    return build_quick_options_for_gap(
+        question=question,
+        reason=reason,
+        gap_type=gap_type,
+        resolution_method=resolution_method,
+        affected_options=affected_options,
+    )
 
 
 def sanitize_gap_precision(question: str, context_text: str) -> str:
@@ -1084,6 +1339,16 @@ def generate_universal_decision_gaps(
             )
             gap_counter += 1
 
+    for g in gaps:
+        if not g.quick_options:
+            g.quick_options = build_quick_options_for_gap(
+                question=g.question,
+                reason=g.reason,
+                gap_type=g.gap_type or "REQUIREMENT",
+                resolution_method=g.recommended_resolution_method,
+                affected_options=g.affected_options,
+            )
+
     return gaps
 
 
@@ -1271,24 +1536,37 @@ def detect_decision_gaps(
                 derived_from_val = list(item.get("derived_from") or ["decision_context", "selection_requirement"])
                 discovery_reason_val = str(item.get("discovery_reason") or item.get("materiality_reason") or item.get("reason", ""))
 
+                gap_type_val = str(item.get("gap_type", "REQUIREMENT")).upper()
+                reason_val = str(item.get("reason", ""))
+                aff_opts_val = list(item.get("affected_options", []))
+                quick_opts_val = normalize_quick_options(
+                    raw_options=item.get("quick_options"),
+                    question=sanitized_q,
+                    reason=reason_val,
+                    gap_type=gap_type_val,
+                    resolution_method=method,
+                    affected_options=aff_opts_val,
+                )
+
                 detected_gaps.append(
                     GapItem(
                         id=str(item.get("id", f"gap_{len(detected_gaps)+1}")),
                         title=str(item.get("title", f"Gap {len(detected_gaps)+1}")),
                         question=sanitized_q,
-                        reason=str(item.get("reason", "")),
-                        gap_type=str(item.get("gap_type", "REQUIREMENT")).upper(),
+                        reason=reason_val,
+                        gap_type=gap_type_val,
                         importance=str(item.get("importance", "medium")).lower(),
                         priority_score=int(item.get("priority_score", len(detected_gaps)+1)),
-                        affected_options=list(item.get("affected_options", [])),
+                        affected_options=aff_opts_val,
                         affected_dimensions=list(item.get("affected_dimensions", [])),
                         recommended_resolution_method=method,
+                        quick_options=quick_opts_val,
                         status="pending",
                         source_origin=ai_origin,
                         derived_from=derived_from_val,
                         discovery_reason=discovery_reason_val,
                         dependencies=list(item.get("dependencies", [])),
-                        materiality_reason=str(item.get("materiality_reason", item.get("reason", ""))),
+                        materiality_reason=str(item.get("materiality_reason", reason_val)),
                         created_at=now_str,
                         updated_at=now_str,
                     )

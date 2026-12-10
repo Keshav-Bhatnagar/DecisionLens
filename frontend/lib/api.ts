@@ -743,6 +743,12 @@ export type GapImportance = "critical" | "high" | "medium" | "low";
 export type GapResolutionMethod = "ask_user" | "web_research";
 export type GapStatus = "pending" | "answered" | "skipped" | "research_queued" | "researched";
 
+export interface GapQuickOption {
+  label: string;
+  description: string;
+  answer_text: string;
+}
+
 export interface GapItem {
   id: string;
   question: string;
@@ -751,6 +757,7 @@ export interface GapItem {
   priority_score: number;
   affected_options: string[];
   recommended_resolution_method: GapResolutionMethod;
+  quick_options?: GapQuickOption[];
   status: GapStatus;
   answer?: string | null;
   research_query?: string | null;

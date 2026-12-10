@@ -19,7 +19,7 @@ from app.schemas import (
     ResearchExecuteResponse,
     ResearchFindingItem,
 )
-from app.services.gaps import detect_decision_gaps
+from app.services.gaps import build_quick_options_for_gap, detect_decision_gaps
 from app.services.search import (
     SearchProviderNotConfiguredError,
     analyze_evidence_and_synthesize,
@@ -114,7 +114,18 @@ def get_gaps(
 
     gaps_data = decision.gaps or {}
     raw_list = gaps_data.get("gaps", [])
-    gap_items = [GapItem.model_validate(g) for g in raw_list]
+    gap_items = []
+    for g in raw_list:
+        item = GapItem.model_validate(g)
+        if not item.quick_options:
+            item.quick_options = build_quick_options_for_gap(
+                question=item.question,
+                reason=item.reason,
+                gap_type=item.gap_type or "REQUIREMENT",
+                resolution_method=item.recommended_resolution_method,
+                affected_options=item.affected_options,
+            )
+        gap_items.append(item)
 
     return GapsResponse(
         decision_id=decision.id,
@@ -306,6 +317,7 @@ def research_gap(
             question=target_gap["question"],
             narrow_query=narrow_query,
             raw_results=raw_sources,
+            persist_verified=not payload.force_mock,
         )
 
         # Store finding
@@ -460,6 +472,7 @@ def execute_gap_research_endpoint(
         question=target_gap["question"],
         narrow_query=narrow_query,
         raw_results=raw_sources,
+        persist_verified=not force_mock,
     )
 
     now_iso = datetime.now(timezone.utc).isoformat()

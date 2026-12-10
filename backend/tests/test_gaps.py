@@ -261,3 +261,79 @@ def test_gaps_cross_user_isolation(client: TestClient, auth_headers: dict, decis
         headers=b_headers,
         json={"resolution_method": "web_research"},
     ).status_code == 404
+
+
+def test_dynamic_quick_options_and_legacy_hydration(client: TestClient, auth_headers: dict, db_session):
+    """Smart gaps generate question-specific quick_options and hydrate legacy saved gaps on read."""
+    from app.models import Decision
+    from app.services.gaps import build_quick_options_for_gap, normalize_quick_options
+
+    # 1. Traffic / exam spike gap derives real scale tiers (never Conservative Baseline)
+    traffic_opts = build_quick_options_for_gap(
+        question="What magnitude of traffic increase is expected during exams and assignment deadlines?",
+        reason="Determines whether single PostgreSQL handles load or Redis caching is required.",
+        gap_type="QUANTITATIVE",
+        resolution_method="ask_user",
+    )
+    assert len(traffic_opts) == 3
+    labels = [o.label for o in traffic_opts]
+    assert any("2x-3x" in lbl for lbl in labels)
+    assert any("5x-10x+" in lbl for lbl in labels)
+    assert not any("Conservative Baseline" in lbl or "Contingency Buffer" in lbl for lbl in labels)
+
+    # 2. normalize_quick_options rejects legacy generic presets even if returned by an LLM
+    filtered = normalize_quick_options(
+        raw_options=[
+            {"label": "Conservative Baseline", "description": "Generic", "answer_text": "Generic"},
+            {"label": "Add Contingency Buffer", "description": "Generic", "answer_text": "Generic"},
+        ],
+        question="What is the maximum acceptable database recovery RTO during peak exam traffic?",
+        gap_type="CONSTRAINT",
+    )
+    assert len(filtered) >= 2
+    assert all(o.label not in ("Conservative Baseline", "Add Contingency Buffer") for o in filtered)
+
+    # 3. GET /gaps automatically hydrates quick_options for legacy saved decisions missing them
+    detect_res = client.post(
+        "/api/folders",
+        json={"name": "Smart Gaps Workspace", "domain": "SOFTWARE"},
+        headers=auth_headers,
+    )
+    fid = detect_res.json()["id"]
+    dec_res = client.post(
+        "/api/decisions",
+        json={
+            "folder_id": fid,
+            "title": "Single PostgreSQL vs Redis Cache",
+            "problem_statement": "Evaluate whether single PostgreSQL instance handles exam deadline traffic or requires Redis.",
+        },
+        headers=auth_headers,
+    )
+    did = dec_res.json()["id"]
+    dec = db_session.get(Decision, did)
+    dec.gaps = {
+        "gaps": [
+            {
+                "id": "gap_legacy_1",
+                "title": "Exam Traffic Multiplier",
+                "question": "What magnitude of traffic increase is expected during exams and assignment deadlines?",
+                "reason": "Determines whether PostgreSQL or Redis caching is needed.",
+                "gap_type": "QUANTITATIVE",
+                "importance": "critical",
+                "priority_score": 1,
+                "affected_options": ["PostgreSQL Only", "PostgreSQL + Redis"],
+                "recommended_resolution_method": "ask_user",
+                "status": "pending",
+            }
+        ],
+        "total_gaps": 1,
+        "pending_count": 1,
+    }
+    db_session.commit()
+
+    get_res = client.get(f"/api/decisions/{did}/gaps", headers=auth_headers)
+    assert get_res.status_code == 200
+    g0 = get_res.json()["gaps"][0]
+    assert len(g0["quick_options"]) == 3
+    assert any("2x-3x" in o["label"] for o in g0["quick_options"])
+    assert not any("Conservative Baseline" in o["label"] for o in g0["quick_options"])

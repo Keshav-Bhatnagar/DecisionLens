@@ -40,6 +40,7 @@ import {
   getDecisionResearch,
   shareGapsToSlack,
   GapItem,
+  GapQuickOption,
   GapsResponse,
   GapImportance,
   GapStatus,
@@ -47,6 +48,68 @@ import {
   EvidenceConsensus,
   ReliabilityLabel,
 } from "@/lib/api";
+
+function resolveGapQuickOptions(gap: GapItem): GapQuickOption[] {
+  if (Array.isArray(gap.quick_options) && gap.quick_options.length >= 2) {
+    return gap.quick_options;
+  }
+  const text = `${gap.question} ${gap.reason || ""}`.toLowerCase();
+  if (/(traffic|surge|spike|peak|workload|concurrency|throughput|exam|load)/.test(text)) {
+    return [
+      {
+        label: "Moderate Burst (2x-3x Peak)",
+        description: "Predictable spikes; tuned single database and connection pooling stay viable.",
+        answer_text: "Expected peak surge is ~2x-3x baseline; tuned PostgreSQL with connection pooling handles the load without immediate caching migration.",
+      },
+      {
+        label: "Heavy Surge (5x-10x+ Burst)",
+        description: "Sharp simultaneous deadlines demand caching (e.g., Redis) or horizontal read scaling.",
+        answer_text: "Expected peak surge hits 5x-10x+ during deadlines; dedicated caching (Redis) and read scaling are required.",
+      },
+      {
+        label: "Unmeasured — Load Test Needed",
+        description: "Peak multiplier is unbenchmarked; gate scaling decisions on a load test first.",
+        answer_text: "Peak traffic multiplier is unbenchmarked; run a load test before committing to extra caching infrastructure.",
+      },
+    ];
+  }
+  if (gap.recommended_resolution_method === "web_research") {
+    return [
+      {
+        label: "Verify via Web Benchmark Above",
+        description: "External figures shouldn't be guessed—run 'Fetch web benchmark' above.",
+        answer_text: "Pending empirical benchmark; rely on live web research before finalizing.",
+      },
+      {
+        label: "Verified Internally in Docs",
+        description: "Uploaded specifications already answer this benchmark internally.",
+        answer_text: "Confirmed from uploaded internal documents and specs.",
+      },
+      {
+        label: "Flag External Claim as Unverified",
+        description: "Treat unconfirmed external metrics as risk during evaluation.",
+        answer_text: "External claim remains unverified; penalize uncertainty in scoring.",
+      },
+    ];
+  }
+  return [
+    {
+      label: "Enforce as Mandatory Requirement",
+      description: "Require candidate options to strictly satisfy this condition.",
+      answer_text: "Treat this requirement as a strict must-have constraint when comparing options.",
+    },
+    {
+      label: "Treat as Flexible Trade-Off",
+      description: "Prioritize core cost, speed, and reliability goals over this parameter.",
+      answer_text: "Treat this parameter as a secondary preference rather than a hard blocker.",
+    },
+    {
+      label: "Unresolved — Keep as Conditional Gate",
+      description: "Flag this unknown for verification prior to final execution.",
+      answer_text: "Parameter remains unverified; track as a conditional pre-commit check.",
+    },
+  ];
+}
 import { DecisionLensIcon } from "@/components/DecisionLensLogo";
 
 interface GapResolutionPanelProps {
@@ -758,6 +821,7 @@ export default function GapResolutionPanel({
             const isWorking = actionInProgressId === activeGap.id;
             const finding = findingsMap[activeGap.id];
             const isCritical = activeGap.importance === "critical";
+            const gapQuickOptions = resolveGapQuickOptions(activeGap);
 
             return (
               <div className="lg:col-span-8 bg-[#EDE5D5] dark:bg-[#221F1C] border border-[#cfc7b2] dark:border-[#38332C] rounded-md p-6 sm:p-7 shadow-2xs space-y-5">
@@ -804,41 +868,34 @@ export default function GapResolutionPanel({
                   </div>
                 )}
 
-                <div className="space-y-2.5">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await handleQuickResolve(activeGap, "Proceed with conservative baseline within current budget, timeline, and team capacity.");
-                      advanceToNextGap(activeGap.id);
-                    }}
-                    disabled={isWorking}
-                    className="w-full text-left p-3.5 rounded-md bg-[#E5DEC9]/80 hover:bg-[#E5DEC9] dark:bg-[#181614] dark:hover:bg-[#2A2622] border border-[#cfc7b2] dark:border-[#38332C] hover:border-[#7a4e10] transition cursor-pointer disabled:opacity-50"
-                  >
-                    <div className="text-sm font-semibold text-[#1d1d1b] dark:text-[#F0EAE1]">
-                      Conservative Baseline
-                    </div>
-                    <div className="text-xs text-[#4f4b40] dark:text-[#A89F91] mt-0.5">
-                      Stick strictly to current budget, timeline, and team capacity.
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await handleQuickResolve(activeGap, "Plan with growth contingency buffer for higher scope, adoption, or edge cases.");
-                      advanceToNextGap(activeGap.id);
-                    }}
-                    disabled={isWorking}
-                    className="w-full text-left p-3.5 rounded-md bg-[#E5DEC9]/80 hover:bg-[#E5DEC9] dark:bg-[#181614] dark:hover:bg-[#2A2622] border border-[#cfc7b2] dark:border-[#38332C] hover:border-[#7a4e10] transition cursor-pointer disabled:opacity-50"
-                  >
-                    <div className="text-sm font-semibold text-[#1d1d1b] dark:text-[#F0EAE1]">
-                      Add Contingency Buffer
-                    </div>
-                    <div className="text-xs text-[#4f4b40] dark:text-[#A89F91] mt-0.5">
-                      Allow extra budget or rollout time for unexpected scope or edge cases.
-                    </div>
-                  </button>
-                </div>
+                {gapQuickOptions.length > 0 && (
+                  <div className="space-y-2.5">
+                    {activeGap.recommended_resolution_method === "web_research" && (
+                      <p className="text-[11px] font-courier uppercase tracking-wider text-[#7a4e10] dark:text-[#D4AA50]">
+                        External benchmark recommended — run &ldquo;Fetch web benchmark ↓&rdquo; above or pick a stance:
+                      </p>
+                    )}
+                    {gapQuickOptions.map((opt) => (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        onClick={async () => {
+                          await handleQuickResolve(activeGap, opt.answer_text);
+                          advanceToNextGap(activeGap.id);
+                        }}
+                        disabled={isWorking}
+                        className="w-full text-left p-3.5 rounded-md bg-[#E5DEC9]/80 hover:bg-[#E5DEC9] dark:bg-[#181614] dark:hover:bg-[#2A2622] border border-[#cfc7b2] dark:border-[#38332C] hover:border-[#7a4e10] transition cursor-pointer disabled:opacity-50"
+                      >
+                        <div className="text-sm font-semibold text-[#1d1d1b] dark:text-[#F0EAE1]">
+                          {opt.label}
+                        </div>
+                        <div className="text-xs text-[#4f4b40] dark:text-[#A89F91] mt-0.5">
+                          {opt.description}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 <div className="space-y-2 pt-1">
                   <label className="text-xs font-semibold text-[#4f4b40] dark:text-[#A89F91] block">
