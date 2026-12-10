@@ -14,12 +14,14 @@ compared with each other; callers use the model id to keep indexes consistent.
 """
 
 import hashlib
+import json
 import logging
 import math
 import re
 import threading
 import time
 from collections import OrderedDict
+from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
 from app.config import settings
@@ -30,9 +32,49 @@ LOCAL_MODEL_PREFIX = "local-hash"
 REMOTE_BATCH_SIZE = 64
 REMOTE_COOLDOWN_SECONDS = 60.0
 CACHE_MAX_ITEMS = 4096
+SHARED_CACHE_MAX_ITEMS = 8192
 MAX_INPUT_CHARS = 8000  # stay well under the 8k token limit of embedding models
 
 RemoteEncoder = Callable[[List[str]], List[List[float]]]
+
+_SHARED_REMOTE_CACHE: "OrderedDict[Tuple[str, str], List[float]]" = OrderedDict()
+_SHARED_CACHE_LOCK = threading.Lock()
+_LOADED_CACHE_DIRS: set[str] = set()
+
+
+def _disk_cache_path() -> Optional[Path]:
+    try:
+        p = Path(settings.storage_dir)
+        p.mkdir(parents=True, exist_ok=True)
+        return p / "remote_embedding_cache.jsonl"
+    except Exception:
+        return None
+
+
+def _ensure_disk_cache_loaded() -> None:
+    cache_path = _disk_cache_path()
+    if cache_path is None:
+        return
+    key_dir = str(cache_path.resolve())
+    if key_dir in _LOADED_CACHE_DIRS:
+        return
+    _LOADED_CACHE_DIRS.add(key_dir)
+    if not cache_path.exists():
+        return
+    try:
+        for line in cache_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            mid = rec.get("m")
+            tk = rec.get("k")
+            vec = rec.get("v")
+            if mid and tk and isinstance(vec, list):
+                _SHARED_REMOTE_CACHE[(mid, tk)] = vec
+                while len(_SHARED_REMOTE_CACHE) > SHARED_CACHE_MAX_ITEMS:
+                    _SHARED_REMOTE_CACHE.popitem(last=False)
+    except Exception as exc:
+        logger.debug("Could not load persistent embedding cache: %s", exc)
 
 
 def _normalize(vector: List[float]) -> List[float]:
@@ -96,15 +138,20 @@ class EmbeddingEngine:
             and (settings.azure_openai_embedding_api_key or settings.azure_openai_api_key).strip()
             and (settings.azure_openai_embedding_endpoint or settings.azure_openai_endpoint).strip()
         )
+        gemini_ready = bool((settings.gemini_api_key or settings.google_api_key).strip())
         openai_ready = bool(settings.openai_api_key.strip() and settings.openai_embedding_model.strip())
 
         if pref in {"azure", "azure_openai"}:
             return "azure" if azure_ready else None
+        if pref == "gemini":
+            return "gemini" if gemini_ready else None
         if pref == "openai":
             return "openai" if openai_ready else None
-        # auto: Azure first, then OpenAI
+        # auto: Azure -> Gemini -> OpenAI
         if azure_ready:
             return "azure"
+        if gemini_ready:
+            return "gemini"
         if openai_ready:
             return "openai"
         return None
@@ -118,6 +165,9 @@ class EmbeddingEngine:
             name = self._remote_model_name or "custom"
         elif provider == "azure":
             name = f"azure:{settings.azure_openai_embedding_deployment.strip()}"
+        elif provider == "gemini":
+            g_model = (getattr(settings, "gemini_embedding_model", "") or "gemini-embedding-001").strip()
+            name = f"gemini:{g_model}"
         else:
             name = f"openai:{settings.openai_embedding_model.strip()}"
         return f"{name}@{self.dimension}"
@@ -233,6 +283,10 @@ class EmbeddingEngine:
         if self._remote_encoder is not None:
             return self._remote_encoder(batch)
 
+        provider = self._remote_provider()
+        if provider == "gemini":
+            return self._call_gemini_embeddings(batch)
+
         client, model = self._get_client()
         kwargs = {"model": model, "input": batch}
         if self._send_dimensions:
@@ -249,6 +303,35 @@ class EmbeddingEngine:
                 raise
         data = sorted(response.data, key=lambda d: d.index)
         return [list(d.embedding) for d in data]
+
+    def _call_gemini_embeddings(self, batch: List[str]) -> List[List[float]]:
+        """Encode batch using Google Gemini batchEmbedContents REST API."""
+        import httpx
+
+        api_key = (settings.gemini_api_key or settings.google_api_key).strip()
+        model = (getattr(settings, "gemini_embedding_model", "") or "gemini-embedding-001").strip()
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:batchEmbedContents?key={api_key}"
+        requests_payload = []
+        for text in batch:
+            req_item = {
+                "model": f"models/{model}",
+                "content": {"parts": [{"text": text}]},
+            }
+            if 1 <= self.dimension <= 3072:
+                req_item["outputDimensionality"] = self.dimension
+            requests_payload.append(req_item)
+
+        for attempt in range(2):
+            resp = httpx.post(url, json={"requests": requests_payload}, timeout=25.0)
+            if resp.status_code == 200:
+                data = resp.json()
+                embeddings = data.get("embeddings") or []
+                return [list(item["values"]) for item in embeddings]
+            if resp.status_code == 429 and attempt == 0:
+                time.sleep(1.2)
+                continue
+            raise RuntimeError(f"Gemini embedding HTTP {resp.status_code}: {resp.text[:200]}")
+        raise RuntimeError("Gemini embedding failed")
 
     def _get_client(self):
         provider = self._remote_provider()
@@ -341,7 +424,15 @@ class EmbeddingEngine:
             vec = self._cache.get(key)
             if vec is not None:
                 self._cache.move_to_end(key)
-            return vec
+                return vec
+        if self._remote_encoder is None and key[0] != self.local_model_id:
+            with _SHARED_CACHE_LOCK:
+                _ensure_disk_cache_loaded()
+                shared_vec = _SHARED_REMOTE_CACHE.get(key)
+                if shared_vec is not None:
+                    _SHARED_REMOTE_CACHE.move_to_end(key)
+                    return shared_vec
+        return None
 
     def _cache_put(self, key: Tuple[str, str], vec: List[float]) -> None:
         with self._lock:
@@ -349,6 +440,26 @@ class EmbeddingEngine:
             self._cache.move_to_end(key)
             while len(self._cache) > CACHE_MAX_ITEMS:
                 self._cache.popitem(last=False)
+        if self._remote_encoder is None and key[0] != self.local_model_id:
+            should_persist = False
+            with _SHARED_CACHE_LOCK:
+                _ensure_disk_cache_loaded()
+                if key not in _SHARED_REMOTE_CACHE:
+                    should_persist = True
+                _SHARED_REMOTE_CACHE[key] = vec
+                _SHARED_REMOTE_CACHE.move_to_end(key)
+                while len(_SHARED_REMOTE_CACHE) > SHARED_CACHE_MAX_ITEMS:
+                    _SHARED_REMOTE_CACHE.popitem(last=False)
+            if should_persist:
+                cache_path = _disk_cache_path()
+                if cache_path is not None:
+                    try:
+                        compact_vec = [round(float(x), 6) for x in vec]
+                        line = json.dumps({"m": key[0], "k": key[1], "v": compact_vec}, separators=(",", ":"))
+                        with cache_path.open("a", encoding="utf-8") as fh:
+                            fh.write(line + "\n")
+                    except Exception:
+                        pass
 
 
 _default_embedding_engine: Optional[EmbeddingEngine] = None

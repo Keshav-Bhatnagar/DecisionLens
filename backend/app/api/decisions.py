@@ -391,4 +391,5 @@ def ask_decision_followup(
         question=req.question,
         history=req.history,
         force_mock=req.force_mock,
+        db=db,
     )

@@ -482,6 +482,8 @@ DOMAIN_SEMANTIC_PROFILES: Dict[str, str] = {
 }
 
 _DOMAIN_VECTORS_CACHE: Dict[str, List[float]] = {}
+_DOMAIN_VECTORS_MODEL_ID: Optional[str] = None
+_DOMAIN_LOCAL_VECTORS_CACHE: Dict[str, List[float]] = {}
 _DOMAIN_ENGINE: Optional[Any] = None
 _DOMAIN_QUERY_CACHE: Dict[str, str] = {}
 
@@ -494,14 +496,19 @@ def _get_domain_embedding_engine():
     return _DOMAIN_ENGINE
 
 
-def _get_domain_vectors() -> Dict[str, List[float]]:
-    global _DOMAIN_VECTORS_CACHE
-    if not _DOMAIN_VECTORS_CACHE:
-        engine = _get_domain_embedding_engine()
+def _get_domain_vectors() -> Tuple[Optional[str], Dict[str, List[float]], Dict[str, List[float]]]:
+    global _DOMAIN_VECTORS_CACHE, _DOMAIN_VECTORS_MODEL_ID, _DOMAIN_LOCAL_VECTORS_CACHE
+    engine = _get_domain_embedding_engine()
+    if not _DOMAIN_LOCAL_VECTORS_CACHE:
         for dom, profile in DOMAIN_SEMANTIC_PROFILES.items():
-            vec = engine.encode(profile)
-            _DOMAIN_VECTORS_CACHE[dom] = vec
-    return _DOMAIN_VECTORS_CACHE
+            _DOMAIN_LOCAL_VECTORS_CACHE[dom] = engine.local_encode(profile)
+    if not _DOMAIN_VECTORS_CACHE:
+        keys = list(DOMAIN_SEMANTIC_PROFILES.keys())
+        profiles = [DOMAIN_SEMANTIC_PROFILES[k] for k in keys]
+        vecs, model_id = engine.encode_batch_with_model(profiles)
+        _DOMAIN_VECTORS_MODEL_ID = model_id
+        _DOMAIN_VECTORS_CACHE = dict(zip(keys, vecs))
+    return _DOMAIN_VECTORS_MODEL_ID, _DOMAIN_VECTORS_CACHE, _DOMAIN_LOCAL_VECTORS_CACHE
 
 
 def classify_text_domain(
@@ -572,16 +579,22 @@ def classify_text_domain(
         except Exception as exc:
             logger.debug("AI domain classification fallback to dense semantic embeddings: %s", exc)
 
-    # Tier 2: Dense Vector Semantic Similarity + Lexical Resonance
+    # Tier 2: Dense Vector Semantic Similarity + Lexical Resonance (strictly same vector space)
     try:
         engine = _get_domain_embedding_engine()
-        query_vec = engine.encode(primary_text)
-        domain_vecs = _get_domain_vectors()
+        cached_model_id, domain_vecs, local_domain_vecs = _get_domain_vectors()
+        query_vecs = engine.encode_for_model([primary_text], cached_model_id) if cached_model_id else None
+        if query_vecs:
+            query_vec = query_vecs[0]
+            active_vecs = domain_vecs
+        else:
+            query_vec = engine.local_encode(primary_text)
+            active_vecs = local_domain_vecs
         tokens = set(re.findall(r"\b[a-z]{3,}\b", primary_text.lower()))
 
         best_domain = DecisionDomain.BUSINESS.value
         best_score = -1.0
-        for dom, d_vec in domain_vecs.items():
+        for dom, d_vec in active_vecs.items():
             sim = sum(q * d for q, d in zip(query_vec, d_vec))
             prof_tokens = set(re.findall(r"\b[a-z]{3,}\b", DOMAIN_SEMANTIC_PROFILES[dom].lower()))
             overlap = len(tokens & prof_tokens) / max(len(tokens), 1)
@@ -1591,7 +1604,7 @@ def detect_candidate_options(
     """
     options: List[str] = []
 
-    # Priority 1: Harvest affected_options from Stage 3 Gaps
+    # Priority 1: Harvest affected_options from Stage 3 Gaps (skip generic placeholders)
     if decision_gaps and isinstance(decision_gaps, dict):
         gap_items = decision_gaps.get("gaps", [])
         if isinstance(gap_items, list):
@@ -1599,7 +1612,11 @@ def detect_candidate_options(
                 if isinstance(gap, dict):
                     for opt in gap.get("affected_options", []):
                         clean_opt = str(opt).strip()
-                        if clean_opt and clean_opt.lower() not in {existing.lower() for existing in options}:
+                        if (
+                            clean_opt
+                            and not re.fullmatch(r"(?:option|alternative)\s+[a-z0-9]+|all\s+options", clean_opt, flags=re.IGNORECASE)
+                            and clean_opt.lower() not in {existing.lower() for existing in options}
+                        ):
                             options.append(clean_opt)
 
     # Priority 2: Harvest options from Structured Points (Stage 2)
@@ -1616,20 +1633,29 @@ def detect_candidate_options(
     # Priority 3: Dynamic extraction from problem statement and context
     combined_prompt = f"{problem_statement}\n{context_text}"
 
-    # 3a. Explicit numbered or bulleted options (e.g. "1. Option A\n2. Option B\n3. Option C" or "Option 1: ...")
+    # 3a. Explicit numbered, bulleted, or Option-tagged entries (line-start OR inline parenthesized)
     numbered_matches = re.findall(
-        r'(?:^|\n)\s*(?:[1-9]\.|\([1-9]\)|[1-9]\)|(?:Option|Alternative)\s+[A-Za-z0-9]+[:\-]|\-\s*(?:Option|Alternative)\s+[A-Za-z0-9]+[:\-])\s*([^\n\r]{3,65})',
+        r'(?:^|\n)\s*(?:[1-9]\.|\([1-9]\)|[1-9]\)|\(\s*(?:Option|Alternative)\s+[A-Za-z0-9]+\s*\)\s*[-:]?|(?:Option|Alternative)\s+[A-Za-z0-9]+\s*[:\-\)]|\-\s*(?:Option|Alternative)\s+[A-Za-z0-9]+\s*[:\-])\s*([^\n\r]{3,120})',
         combined_prompt,
-        re.MULTILINE
+        re.MULTILINE | re.IGNORECASE
     )
-    for item in numbered_matches:
+    inline_labeled = re.findall(
+        r'\(\s*(?:Option|Alternative)\s+[A-Za-z0-9]+\s*\)\s*[-:]?\s*([^.;\n\r]{3,110}?)(?=\s+(?:vs\.?|versus|\(\s*(?:Option|Alternative)\s+[A-Za-z0-9]+\s*\))|[.;\n\r]|$)',
+        combined_prompt,
+        re.IGNORECASE,
+    )
+    for item in [*inline_labeled, *numbered_matches]:
         clean_item = re.sub(r'^(?:should\s+we\s+|choose\s+between\s+|decide\s+between\s+|evaluating\s+|select\s+)', '', item, flags=re.IGNORECASE).strip()
-        clean_item = clean_item.rstrip(".,;")
-        if len(clean_item) > 2 and clean_item.lower() not in {existing.lower() for existing in options}:
+        clean_item = re.sub(r'\s*[-:]\s*$', '', clean_item).rstrip(".,;:")
+        if (
+            len(clean_item) > 2
+            and not re.fullmatch(r"(?:option|alternative)\s+[a-z0-9]+", clean_item, flags=re.IGNORECASE)
+            and clean_item.lower() not in {existing.lower() for existing in options}
+        ):
             options.append(clean_item.strip().title() if clean_item.islower() else clean_item.strip())
 
     # 3b. Multi-way comparisons with "vs" or "versus" (e.g. "X vs Y vs Z" or "X vs. Y")
-    vs_blocks = re.findall(r'([A-Za-z0-9][A-Za-z0-9\s\-_]{2,35}(?:\s+(?:vs\.?|versus)\s+[A-Za-z0-9][A-Za-z0-9\s\-_]{2,35})+)', combined_prompt, re.IGNORECASE)
+    vs_blocks = re.findall(r'([A-Za-z0-9][A-Za-z0-9\s\-_]{2,48}(?:\s+(?:vs\.?|versus)\s+[A-Za-z0-9][A-Za-z0-9\s\-_]{2,48})+)', combined_prompt, re.IGNORECASE)
     for block in vs_blocks:
         parts = re.split(r'\s+(?:vs\.?|versus)\s+', block, flags=re.IGNORECASE)
         for p in parts:
@@ -1668,30 +1694,29 @@ def detect_candidate_options(
         else:
             options.append("Maintain Existing Setup (Status Quo)")
 
-    # Priority 4: Check for specific architectural or platform options in text keywords
+    # Priority 4: Domain/keyword heuristics (union with gaps unless explicit numbered/Option-labeled alternatives exist)
+    detected_text_opts: List[str] = []
     text = f"{context_text} {problem_statement}"
     text_lower = text.lower()
+    has_explicit_labeled = bool(inline_labeled or numbered_matches)
 
-    detected_text_opts: List[str] = []
-    if "microservices" in text_lower or "monolith" in text_lower:
+    if not has_explicit_labeled and ("microservices" in text_lower or "monolith" in text_lower):
         detected_text_opts = ["Microservices Architecture", "Modular Monolith Architecture"]
-    elif "cloud" in text_lower and ("on-premise" in text_lower or "hybrid" in text_lower or "on-prem" in text_lower or "infrastructure" in text_lower or "datacenter" in text_lower):
-        # Includes all 3 alternatives: Cloud, Hybrid, and On-Premises status quo
+    elif not has_explicit_labeled and "cloud" in text_lower and ("on-premise" in text_lower or "hybrid" in text_lower or "on-prem" in text_lower or "infrastructure" in text_lower or "datacenter" in text_lower):
         detected_text_opts = [
             "Public Cloud Deployment",
             "Hybrid On-Premises Setup",
             "Continue / Upgrade Existing On-Premises Infrastructure",
         ]
-    elif "postgres" in text_lower or "mongodb" in text_lower:
+    elif not has_explicit_labeled and ("postgres" in text_lower or "mongodb" in text_lower):
         detected_text_opts = ["Relational DB (PostgreSQL)", "Document DB (MongoDB)"]
-    elif "option a" in text_lower or "option 1" in text_lower:
-        detected_text_opts = ["Option A", "Option B"]
-    elif "buy" in text_lower and "build" in text_lower:
+    elif not has_explicit_labeled and "buy" in text_lower and "build" in text_lower:
         detected_text_opts = ["Build In-House", "Purchase Commercial Vendor"]
-    elif any(k in text_lower for k in ["land", "property", "acre", "plot", "real estate", "buyout", "outright", "joint venture"]):
+    elif not has_explicit_labeled and any(k in text_lower for k in ["land", "property", "acre", "plot", "real estate", "buyout", "outright", "joint venture"]):
         detected_text_opts = ["Direct Outright Purchase", "Structured Buyout", "Joint Venture Land Bank Hybrid"]
+    elif len(options) < 2 and ("option a" in text_lower or "option 1" in text_lower):
+        detected_text_opts = ["Option A", "Option B"]
     elif len(options) < 2:
-        # Dynamic fallback based on problem text or structured points
         mixed = structured_points.get("mixed_points", []) if isinstance(structured_points, dict) else []
         contradictions = structured_points.get("contradictions", []) if isinstance(structured_points, dict) else []
         if mixed or contradictions:
@@ -1703,14 +1728,6 @@ def detect_candidate_options(
             detected_text_opts = ["Option A: Primary Direction", "Option B: Phased Approach"]
 
     # Union with deduplication (case-insensitive) - preserves all explicit user options
-    for opt in detected_text_opts:
-        clean_opt = str(opt).strip()
-        if clean_opt and clean_opt.lower() not in {existing.lower() for existing in options}:
-            options.append(clean_opt)
-
-    return options
-
-    # Union with deduplication (case-insensitive)
     for opt in detected_text_opts:
         clean_opt = str(opt).strip()
         if clean_opt and clean_opt.lower() not in {existing.lower() for existing in options}:

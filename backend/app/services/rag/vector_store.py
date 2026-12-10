@@ -7,9 +7,9 @@ from app.services.rag.embeddings import EmbeddingEngine, cosine, get_embedding_e
 
 logger = logging.getLogger("decisionlens.rag.vector_store")
 
-# Weight of exact keyword overlap blended into the semantic score (hybrid retrieval).
-# Keeps precise terms like clause numbers, product names and figures from being missed.
-LEXICAL_WEIGHT = 0.15
+# Weight of exact lexical + rare-token match blended into semantic score (hybrid retrieval).
+# Ensures exact clause numbers, domain statutes, figures, and technical identifiers score strongly.
+LEXICAL_WEIGHT = 0.24
 
 _STOPWORDS = {
     "the", "and", "for", "are", "but", "not", "you", "all", "any", "can", "had", "her", "was", "one",
@@ -17,25 +17,50 @@ _STOPWORDS = {
     "from", "they", "will", "what", "when", "where", "which", "while", "about", "would", "there", "their",
     "should", "could", "does", "into", "than", "then", "them", "these", "those", "were", "been", "being",
     "also", "just", "only", "over", "such", "some", "more", "most", "very", "much", "many", "your",
+    "exist", "existing", "gaps", "gap", "between", "versus", "vs", "need", "needs", "want", "make",
 }
 
 
 def _keywords(text: str) -> List[str]:
-    tokens = re.findall(r"[a-z0-9][a-z0-9\-\.$%]*[a-z0-9%]|[a-z0-9]{3,}", (text or "").lower())
-    return [t for t in tokens if len(t) >= 3 and t not in _STOPWORDS]
+    tokens = re.findall(r"[a-z0-9][a-z0-9\-\.$%_/]*[a-z0-9%]|[a-z0-9]{2,}", (text or "").lower())
+    return [t for t in tokens if len(t) >= 2 and t not in _STOPWORDS]
+
+
+def _token_importance(tok: str) -> float:
+    """Weight specific entities (numbers, dotted/underscored identifiers, acronyms >=4) slightly higher."""
+    if any(ch.isdigit() for ch in tok):
+        return 1.6
+    if "_" in tok or "." in tok or "-" in tok:
+        return 1.5
+    if len(tok) >= 6:
+        return 1.25
+    return 1.0
 
 
 def lexical_overlap(query: str, content: str) -> float:
-    """Fraction of distinct query keywords that appear in the content (0..1)."""
-    q = set(_keywords(query))
-    if not q:
+    """Weighted fraction of distinct query keywords matching content (exact or substring token containment)."""
+    q_tokens = set(_keywords(query))
+    if not q_tokens:
         return 0.0
-    c = set(_keywords(content))
-    return len(q & c) / len(q)
+    content_lower = (content or "").lower()
+    c_tokens = set(_keywords(content_lower))
+
+    total_weight = sum(_token_importance(t) for t in q_tokens)
+    matched_weight = 0.0
+    for qt in q_tokens:
+        w = _token_importance(qt)
+        if qt in c_tokens or (len(qt) >= 4 and qt in content_lower):
+            matched_weight += w
+    return min(1.0, matched_weight / max(total_weight, 1e-6))
 
 
 def hybrid_score(semantic: float, query: str, content: str) -> float:
-    return (1 - LEXICAL_WEIGHT) * semantic + LEXICAL_WEIGHT * lexical_overlap(query, content)
+    lex = lexical_overlap(query, content)
+    base = (1.0 - LEXICAL_WEIGHT) * max(0.0, semantic) + LEXICAL_WEIGHT * lex
+    # Soft phrase/exact-entity reinforcement when multiple rare terms appear together
+    if lex >= 0.45 and semantic > 0.0:
+        base = min(1.0, base + 0.06 * lex)
+    return base
 
 
 class VectorDocument:

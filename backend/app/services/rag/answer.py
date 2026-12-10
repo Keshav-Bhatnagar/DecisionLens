@@ -157,9 +157,14 @@ def answer_question(
     top_k: int = 5,
     domain: Optional[str] = None,
     include_tech_standards: bool = True,
+    decision: Optional[Any] = None,
+    db: Optional[Any] = None,
 ) -> Dict[str, Any]:
-    """Answer a question from a decision's documents with numbered citations, supplemented with technical engineering standards when relevant."""
+    """Answer a question from a decision's documents, transcript, outcomes, and multi-domain standards with citations."""
     rag = get_document_rag_service()
+    if decision is not None:
+        rag.ensure_decision_indexed(decision, db=db)
+
     top_k = max(1, min(int(top_k or 5), 8))
     excerpts = rag.retrieve_relevant_excerpts(decision_id=decision_id, query=question, top_k=top_k)
 
@@ -168,10 +173,10 @@ def answer_question(
         best = excerpts[0].get("score", 0.0)
         excerpts = [e for e in excerpts if e.get("score", 0.0) >= best * 0.55] or excerpts[:1]
 
-    # Incorporate authoritative Domain Standards (Technical, Real Estate, Finance, Business, etc.) when relevant
+    # Incorporate authoritative Domain Standards (multi-domain general awareness with verified URLs)
     if include_tech_standards:
         from app.services.rag.domain_rag import get_domain_rag_service
-        from app.services.rag.router import DomainType, classify_decision_domain
+        from app.services.rag.router import DomainType, classify_decision_domain, classify_decision_domains
 
         target_domain: Optional[DomainType] = None
         if domain:
@@ -199,22 +204,56 @@ def answer_question(
 
         if target_domain:
             domain_rag = get_domain_rag_service()
+            seen_ids = {str(e.get("id", "")) for e in excerpts}
             tech_hits = domain_rag.retrieve_domain_blind_spots(target_domain, question, top_k=2)
             if target_domain == DomainType.SOFTWARE:
-                doc_label = "Technical Architecture & Cloud Standards"
+                primary_doc_label = "Technical Architecture & Cloud Standards"
             else:
-                doc_label = f"{target_domain.value.replace('_', ' ').title()} Industry Standards & Architecture"
+                primary_doc_label = f"{target_domain.value.replace('_', ' ').title()} Industry Standards & Architecture"
             for h in tech_hits:
-                if h.get("score", 0.0) >= 0.28:
+                hid = str(h.get("id", f"{target_domain.value}_std"))
+                if hid in seen_ids or h.get("score", 0.0) < 0.28:
+                    continue
+                seen_ids.add(hid)
+                meta = h.get("metadata") or {}
+                excerpts.append(
+                    {
+                        "id": hid,
+                        "content": h.get("content", ""),
+                        "score": float(h.get("score", 0.0)),
+                        "metadata": {
+                            "document_name": primary_doc_label,
+                            "attachment_id": None,
+                            "domain": target_domain.value,
+                            "source_url": meta.get("source_url"),
+                        },
+                    }
+                )
+
+            # Pull cross-cutting domain standards when the question explicitly triggers secondary domains
+            cross_domains = [
+                d for d, _ in classify_decision_domains(question, min_score=2, max_domains=3)
+                if d != target_domain and d != DomainType.GENERAL
+            ]
+            for cross_dom in cross_domains[:2]:
+                cross_hits = domain_rag.retrieve_domain_blind_spots(cross_dom, question, top_k=1)
+                for h in cross_hits:
+                    hid = str(h.get("id", f"{cross_dom.value}_std"))
+                    if hid in seen_ids or h.get("score", 0.0) < 0.34:
+                        continue
+                    seen_ids.add(hid)
+                    meta = h.get("metadata") or {}
+                    cross_label = meta.get("source_title") or f"{cross_dom.value.replace('_', ' ').title()} Authoritative Standards"
                     excerpts.append(
                         {
-                            "id": str(h.get("id", f"{target_domain.value}_std")),
+                            "id": hid,
                             "content": h.get("content", ""),
                             "score": float(h.get("score", 0.0)),
                             "metadata": {
-                                "document_name": doc_label,
+                                "document_name": cross_label,
                                 "attachment_id": None,
-                                "domain": target_domain.value,
+                                "domain": cross_dom.value,
+                                "source_url": meta.get("source_url"),
                             },
                         }
                     )
@@ -267,6 +306,7 @@ def answer_question(
                 "chunk_id": str(ex.get("id", "")),
                 "document_name": meta.get("document_name") or "Attached document",
                 "attachment_id": meta.get("attachment_id"),
+                "source_url": meta.get("source_url"),
                 "content": ex.get("content", ""),
                 "score": float(ex.get("score", 0.0)),
             }
@@ -276,7 +316,10 @@ def answer_question(
         "answer": answer_text,
         "covered": covered,
         "citations": citations,
-        "documents_used": len({c["attachment_id"] for c in citations}),
+        "documents_used": len({
+            c["attachment_id"] if c.get("attachment_id") is not None else c["document_name"]
+            for c in citations
+        }),
         "documents_indexed": status["document_count"],
         "engine": engine,
         "embedding_model": status["embedding_model"],

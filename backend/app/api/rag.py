@@ -51,9 +51,10 @@ def query_decision_documents(
     Search indexed decision attachments (Supabase pgvector when available).
     Returns top_k most relevant excerpts with scores and source attribution.
     """
-    _get_owned_decision(decision_id, db, current_user)
+    decision = _get_owned_decision(decision_id, db, current_user)
 
     rag_service = get_document_rag_service()
+    rag_service.ensure_decision_indexed(decision, db=db)
     raw_results = rag_service.retrieve_relevant_excerpts(
         decision_id=decision_id,
         query=body.query,
@@ -99,6 +100,8 @@ def ask_decision_documents(
         decision_title=decision.title or "",
         top_k=body.top_k,
         domain=decision.domain,
+        decision=decision,
+        db=db,
     )
     return RagAskResponse(
         decision_id=decision_id,

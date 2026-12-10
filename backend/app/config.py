@@ -66,7 +66,8 @@ class Settings(BaseSettings):
     azure_openai_embedding_api_key: str = ""
     azure_openai_embedding_api_version: str = ""
     openai_embedding_model: str = "text-embedding-3-small"
-    # Vector size stored in pgvector. text-embedding-3 models support any size up to 1536 (small) / 3072 (large).
+    gemini_embedding_model: str = "gemini-embedding-001"
+    # Vector size stored in pgvector. text-embedding-3 / gemini-embedding-001 support 1536 dims cleanly.
     embedding_dimensions: int = 1536
     # Ground Stage 3 gap detection in the curated domain knowledge guides
     rag_domain_gaps_enabled: bool = True

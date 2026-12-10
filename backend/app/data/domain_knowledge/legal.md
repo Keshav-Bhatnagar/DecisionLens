@@ -33,3 +33,11 @@ Reference Standards: Indian Contract Act 1872, FTC Non-Compete Rule 2024, Califo
   - Termination for Cause: Mandatory 30-day written notice with cure period for material breach.
 - Data Portability & Certified Hard-Deletion:
   - Contract must define 30-day post-termination window for raw data export (JSON/CSV) followed by certified cryptographic erasure (NIST 800-88 standard).
+
+## 4. Indian DPDP Act 2023 & Enterprise Privacy Compliance
+Source: https://www.meity.gov.in/
+- Digital Personal Data Protection (DPDP) Act, 2023 Obligations:
+  - Clear, itemized Notice and Explicit Consent are mandatory before processing digital personal data (Section 5 & Section 6).
+  - Data Fiduciary Accountability: Enterprise SaaS vendors acting as Data Processors must sign binding Data Processing Agreements (DPAs) enforcing purpose limitation and strict tenant isolation (`owner_id` / `folder_id` boundary enforcement).
+  - Breach Notification SLA: Personal data breaches must be reported to the Data Protection Board of India and affected Data Principals promptly (aligned with CERT-In 6-hour cybersecurity incident reporting and enterprise 72-hour customer breach SLA).
+  - Penalties: Non-compliance with reasonable security safeguards to prevent personal data breaches carries statutory penalties up to INR 250 Crore under the Schedule to the DPDP Act 2023.

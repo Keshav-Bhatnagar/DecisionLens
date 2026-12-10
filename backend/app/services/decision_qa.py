@@ -1,18 +1,56 @@
 import json
 import logging
-import os
 from typing import Any, Dict, List, Optional, Tuple
 
+from sqlalchemy.orm import Session
+
 from app.models import Decision
-from app.services.ai import call_gemini_direct_rest, get_llm_client_and_model
+from app.services.ai import get_llm_client_and_model
 
 logger = logging.getLogger("decisionlens.decision_qa")
 
 
-def _build_decision_context(decision: Decision, question: str) -> Tuple[str, List[str]]:
+def _extract_outcome_summaries(decision: Decision, db: Optional[Session] = None) -> List[Dict[str, Any]]:
+    """Collect Stage 6 outcome reviews on this decision and across prior folder records."""
+    items: List[Dict[str, Any]] = []
+    if getattr(decision, "outcomes", None):
+        for o in decision.outcomes:
+            items.append({
+                "source": f"This Decision (Day {getattr(o, 'days_since_decision', 0)})",
+                "chosen_option": o.chosen_option,
+                "utility_rating": o.utility_rating,
+                "implementation_status": o.implementation_status,
+                "lessons_learned": o.lessons_learned or o.what_worked_well or "",
+                "challenges": o.unexpected_challenges or [],
+            })
+
+    if db is not None and getattr(decision, "folder_id", None):
+        try:
+            from app.services.folder_context import get_folder_precedents
+            for p in get_folder_precedents(decision, db, limit=5):
+                oi = p.get("outcome_info")
+                if oi:
+                    items.append({
+                        "source": f"Prior Folder Decision #{p.get('id')}: {p.get('title')}",
+                        "chosen_option": oi.get("chosen_option"),
+                        "utility_rating": oi.get("utility_rating"),
+                        "implementation_status": oi.get("implementation_status"),
+                        "lessons_learned": oi.get("lessons_learned") or "",
+                        "challenges": oi.get("unexpected_challenges") or [],
+                    })
+        except Exception as exc:
+            logger.debug("Could not load folder precedents in Ask AI: %s", exc)
+    return items
+
+
+def _build_decision_context(
+    decision: Decision,
+    question: str,
+    db: Optional[Session] = None,
+) -> Tuple[str, List[str]]:
     """
     Assemble a concise, epistemically grounded context bundle from all stages
-    of the decision record plus any indexed RAG document excerpts.
+    of the decision record, folder outcomes, RAG documents, and multi-domain standards.
     """
     sections: List[str] = []
     sources: List[str] = []
@@ -126,13 +164,56 @@ def _build_decision_context(decision: Decision, question: str) -> Tuple[str, Lis
     except Exception as exc:
         logger.warning("RAG lookup skipped in decision Q&A for decision %s: %s", decision.id, exc)
 
+    # Include Stage 6 outcome reviews on this decision and prior folder decisions
+    outcome_items = _extract_outcome_summaries(decision, db)
+    if outcome_items:
+        out_lines = []
+        for idx, oi in enumerate(outcome_items[:6], start=1):
+            challenges_txt = "; ".join(str(c) for c in (oi.get("challenges") or [])[:3])
+            out_lines.append(
+                f"[{idx}] {oi['source']} | Chosen: {oi.get('chosen_option') or 'N/A'} | "
+                f"Status: {oi.get('implementation_status') or 'N/A'} | Utility: {oi.get('utility_rating') or 'N/A'}/10 | "
+                f"Lessons: {(oi.get('lessons_learned') or '')[:220]}"
+                + (f" | Challenges: {challenges_txt[:180]}" if challenges_txt else "")
+            )
+        sections.append("STAGE 6 OUTCOME REVIEWS & PRIOR FOLDER PRECEDENTS:\n" + "\n".join(out_lines))
+        sources.append("Stage 6 Outcomes & Precedents")
+
+    # Include multi-domain general awareness & authoritative standards
+    try:
+        from app.services.rag.domain_rag import get_domain_rag_service
+
+        dom_svc = get_domain_rag_service()
+        domain_query = f"{decision.title or ''} {decision.problem_statement or ''} {question}".strip()
+        _, domain_hits = dom_svc.guidelines_for_decision(decision, domain_query, top_k=3)
+        if domain_hits:
+            dom_lines = []
+            for idx, hit in enumerate(domain_hits[:4], start=1):
+                meta = hit.get("metadata") or {}
+                dom_name = (meta.get("domain") or "general").upper()
+                src_title = meta.get("source_title") or "Authoritative Standard"
+                src_url = meta.get("source_url") or ""
+                url_part = f" | {src_url}" if src_url else ""
+                snippet = " ".join((hit.get("content") or "").split())[:260]
+                if snippet:
+                    dom_lines.append(f"[{idx}] [{dom_name}] {src_title}{url_part}: {snippet}")
+            if dom_lines:
+                sections.append("MULTI-DOMAIN GENERAL AWARENESS & STANDARDS:\n" + "\n".join(dom_lines))
+                sources.append("Multi-Domain Standards")
+    except Exception as exc:
+        logger.debug("Multi-domain RAG skipped in decision Q&A for decision %s: %s", decision.id, exc)
+
     return "\n\n".join(sections), sources
 
 
-def _build_deterministic_answer(decision: Decision, question: str) -> str:
+def _build_deterministic_answer(
+    decision: Decision,
+    question: str,
+    outcome_items: Optional[List[Dict[str, Any]]] = None,
+) -> str:
     """
     Compute a dynamic, grounded fallback answer from the decision's actual
-    scores, gaps, risks, and roadmap when no live LLM is configured.
+    scores, gaps, risks, outcomes, and roadmap when no live LLM is configured.
     """
     q_lower = question.lower()
     rec = decision.recommendation if isinstance(decision.recommendation, dict) else {}
@@ -189,6 +270,20 @@ def _build_deterministic_answer(decision: Decision, question: str) -> str:
             if s_lines:
                 parts.append("**Evaluated Option Scores:**\n" + "\n".join(s_lines))
 
+    resolved_outcomes = outcome_items if outcome_items is not None else _extract_outcome_summaries(decision)
+    if resolved_outcomes and any(
+        k in q_lower for k in ("outcome", "history", "lesson", "warn", "60-day", "past", "result", "utility", "rating", "precedent", "folder")
+    ):
+        o_lines = []
+        for oi in resolved_outcomes[:4]:
+            challenges_txt = "; ".join(str(c) for c in (oi.get("challenges") or [])[:2])
+            o_lines.append(
+                f"- **{oi['source']}** (Utility {oi.get('utility_rating') or 'N/A'}/10, {oi.get('implementation_status') or 'N/A'}): "
+                f"{(oi.get('lessons_learned') or 'No lesson noted')[:220]}"
+                + (f" — Challenges: {challenges_txt[:150]}" if challenges_txt else "")
+            )
+        parts.append("**Stage 6 Outcomes & Folder Precedents:**\n" + "\n".join(o_lines))
+
     if len(parts) == 1 and summary:
         parts.append(summary[:500])
 
@@ -200,21 +295,26 @@ def answer_decision_question(
     question: str,
     history: Optional[List[Dict[str, str]]] = None,
     force_mock: bool = False,
+    db: Optional[Session] = None,
 ) -> Dict[str, Any]:
     """
     Answer a follow-up question grounded in the full decision record
-    (notes, transcript, Stage 1 findings, Stage 2 gaps, MAUT scores, Stage 3 synthesis & roadmap, and docs).
+    (notes, transcript, Stage 1 findings, Stage 2 gaps, MAUT scores, Stage 3 synthesis & roadmap,
+    Stage 6 outcomes & folder precedents, attached docs, and multi-domain standards).
     """
-    context_text, sources = _build_decision_context(decision, question)
+    outcome_items = _extract_outcome_summaries(decision, db)
+    context_text, sources = _build_decision_context(decision, question, db=db)
 
     if not force_mock:
         client, model, provider = get_llm_client_and_model("synthesis")
         if client and provider != "mock":
             system_prompt = (
                 "You are DecisionLens's Executive Decision Advisor.\n"
-                "Answer the user's follow-up question strictly grounded in the provided Decision Record.\n"
+                "Answer the user's follow-up question strictly grounded in the provided Decision Record, "
+                "Stage 6 outcomes, and Multi-Domain Standards.\n"
                 "Rules:\n"
-                "- Cite specific option names, scores, constraints, resolved/open gaps, risks, or roadmap timelines from the record.\n"
+                "- Cite specific option names, scores, constraints, resolved/open gaps, risks, outcome utility ratings (e.g. X/10), or roadmap timelines from the record.\n"
+                "- Cross-check against Multi-Domain Standards (and preserve their official URLs when relevant) if legal, security, finance, or architecture risks apply.\n"
                 "- If the user asks a 'what-if' scenario (e.g., budget cut, tighter deadline), reason explicitly from the recorded constraints and trade-offs.\n"
                 "- If a specific fact is missing from the record, state clearly what is missing instead of inventing numbers.\n"
                 "- Keep the response crisp, well-structured, and directly actionable."
@@ -240,7 +340,7 @@ def answer_decision_question(
 
             try:
                 raw_answer: Optional[str] = None
-                if provider == "azure":
+                if provider in ("azure", "gemini", "openai"):
                     resp = client.chat.completions.create(
                         model=model,
                         messages=[
@@ -250,15 +350,6 @@ def answer_decision_question(
                         temperature=0.2,
                     )
                     raw_answer = resp.choices[0].message.content
-                elif provider == "gemini":
-                    gemini_key = os.getenv("GEMINI_API_KEY")
-                    if gemini_key:
-                        raw_answer = call_gemini_direct_rest(
-                            prompt=f"{system_prompt}\n\n{user_prompt}",
-                            model_name=model,
-                            api_key=gemini_key,
-                            temperature=0.2,
-                        )
 
                 if raw_answer and raw_answer.strip():
                     return {
@@ -272,7 +363,7 @@ def answer_decision_question(
 
     return {
         "question": question.strip(),
-        "answer": _build_deterministic_answer(decision, question),
+        "answer": _build_deterministic_answer(decision, question, outcome_items=outcome_items),
         "grounded_sources": sources,
         "provider": "deterministic",
     }

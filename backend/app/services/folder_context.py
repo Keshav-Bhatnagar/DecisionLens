@@ -191,7 +191,7 @@ def format_folder_precedents_for_prompt(precedents: List[Dict[str, Any]]) -> str
 
         if p.get("outcome_info"):
             oi = p["outcome_info"]
-            lines.append(f"- Real-World Outcome Follow-up (Client Rating: {oi['utility_rating']}/5):")
+            lines.append(f"- Real-World Outcome Follow-up (Utility Rating: {oi['utility_rating']}/10):")
             lines.append(f"  * Status: {oi['implementation_status']} (Chosen Option: {oi['chosen_option']})")
             if oi.get("lessons_learned"):
                 lines.append(f"  * Lessons Learned: {oi['lessons_learned']}")

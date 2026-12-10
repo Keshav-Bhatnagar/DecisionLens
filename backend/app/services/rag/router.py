@@ -20,14 +20,16 @@ DOMAIN_KEYWORDS = {
         "business", "revenue", "pricing", "margin", "cac", "ltv", "arr", "mrr",
         "runway", "burn multiple", "churn", "unit economics", "saas", "procurement",
         "b2b", "sales cycle", "enterprise", "vendor", "contract value", "acv",
-        "growth", "monetization", "gross margin", "ebitda", "fundraising", "pitch"
+        "growth", "monetization", "gross margin", "ebitda", "fundraising", "pitch",
+        "market growth", "go-to-market", "gtm", "pilot", "customer acquisition"
     ],
     DomainType.LEGAL: [
         "contract", "liability", "clause", "non-compete", "agreement", "nda",
         "terms of service", "tos", "indemnity", "indemnification", "statute",
         "regulation", "intellectual property", "ip", "patent", "copyright",
         "breach", "settlement", "litigation", "cure period", "termination for cause",
-        "arbitration", "jurisdiction", "governing law"
+        "arbitration", "jurisdiction", "governing law", "dpdp", "gdpr", "soc-2",
+        "soc2", "compliance", "data residency", "msa", "dpa", "privacy", "breach sla"
     ],
     DomainType.SOFTWARE: [
         "database", "architecture", "aws", "gcp", "azure", "cloud", "docker",
@@ -35,7 +37,8 @@ DOMAIN_KEYWORDS = {
         "nosql", "sql", "postgres", "postgresql", "mongodb", "dynamodb", "redis", "kafka",
         "api", "backend", "frontend", "serverless", "lambda", "framework",
         "refactor", "tech stack", "uptime", "sla", "devops", "ci/cd", "pgbouncer",
-        "pooling", "cluster", "sharding", "iops", "throughput", "sre"
+        "pooling", "cluster", "sharding", "iops", "throughput", "sre", "pgvector",
+        "pinecone", "fastapi", "nextjs", "next.js", "rag", "embeddings", "llm"
     ],
     DomainType.REAL_ESTATE: [
         "land", "property", "real estate", "acre", "acres", "plot", "sqft", "square feet",
@@ -47,57 +50,81 @@ DOMAIN_KEYWORDS = {
         "portfolio", "equity", "venture capital", "debt", "bond", "dividend",
         "hedge fund", "cap table", "valuation", "seed round", "series a", "series b",
         "roi", "irr", "wacc", "dscr", "icr", "credit facility", "loan", "asset allocation",
-        "liquidity", "haircut", "treasury", "working capital", "cash conversion cycle"
+        "liquidity", "haircut", "treasury", "working capital", "cash conversion cycle",
+        "cogs", "cost ceiling", "unit cost", "break-even", "opex", "capex", "finops", "gst", "rbi"
     ],
     DomainType.PRODUCT: [
         "product", "feature", "user retention", "onboarding", "churn", "ui/ux",
         "user journey", "mvp", "persona", "activation rate", "freemium", "conversion rate",
         "rice score", "aha moment", "time-to-value", "ttv", "experimentation", "a/b test",
-        "cannibalization", "cohort", "dunning"
+        "cannibalization", "cohort", "dunning", "user trust", "adoption"
     ],
     DomainType.OPERATIONS: [
         "supply chain", "warehouse", "logistics", "procurement", "inventory",
         "supplier", "manufacturing", "fulfillment", "vendor negotiation", "sla", "freight",
-        "eoq", "safety stock", "otif", "bullwhip", "reorder point", "tco", "six sigma", "incoterms"
+        "eoq", "safety stock", "otif", "bullwhip", "reorder point", "tco", "six sigma",
+        "incoterms", "queueing", "concurrent", "incident", "mttr", "runbook"
     ],
     DomainType.CAREER: [
         "career", "job offer", "salary", "promotion", "resume", "resignation",
         "notice period", "hiring", "compensation", "employer", "work-life balance",
-        "headcount", "role transition", "interview", "severance", "rsu", "options", "burnout"
+        "headcount", "role transition", "interview", "severance", "rsu", "options",
+        "burnout", "esop", "vesting"
     ],
 }
 
 
 class DomainRouter:
     """
-    Intelligent router that classifies decision context into a specific domain.
+    Intelligent multi-label domain router that identifies primary and cross-cutting
+    subject domains (e.g. Software + Legal + Finance) for a decision context.
     """
 
-    def classify(self, text: str) -> Tuple[DomainType, float]:
+    def classify_multi(
+        self,
+        text: str,
+        min_score: int = 1,
+        max_domains: int = 3,
+    ) -> List[Tuple[DomainType, float]]:
         """
-        Classifies input text and returns (DomainType, confidence_score).
+        Return top cross-cutting domains ordered by relevance score, with normalized confidences.
         """
         if not text or not text.strip():
-            return DomainType.GENERAL, 0.0
+            return []
 
         cleaned = text.lower()
-        scores = {domain: 0 for domain in DomainType if domain != DomainType.GENERAL}
+        scored: List[Tuple[DomainType, int]] = []
 
         for domain, keywords in DOMAIN_KEYWORDS.items():
+            score = 0
             for kw in keywords:
-                # Count keyword occurrences
                 matches = len(re.findall(r"\b" + re.escape(kw) + r"\b", cleaned))
-                scores[domain] += matches
+                if matches:
+                    score += matches
+            if score >= min_score:
+                scored.append((domain, score))
 
-        best_domain = DomainType.GENERAL
-        max_score = 0
-        for domain, score in scores.items():
-            if score > max_score:
-                max_score = score
-                best_domain = domain
+        if not scored:
+            return []
 
-        confidence = min(1.0, max_score / 3.0) if max_score > 0 else 0.0
-        return best_domain, round(confidence, 2)
+        scored.sort(key=lambda item: item[1], reverse=True)
+        top_raw = scored[0][1]
+
+        results: List[Tuple[DomainType, float]] = []
+        for dom, raw_sc in scored[:max_domains]:
+            # Include secondary cross-cutting domains if meaningful relative to primary signal
+            if results and raw_sc < max(min_score, top_raw * 0.25):
+                continue
+            conf = round(min(1.0, raw_sc / 3.0), 2)
+            results.append((dom, conf))
+        return results
+
+    def classify(self, text: str) -> Tuple[DomainType, float]:
+        """Classifies input text into its strongest single domain."""
+        ranked = self.classify_multi(text, min_score=1, max_domains=1)
+        if not ranked:
+            return DomainType.GENERAL, 0.0
+        return ranked[0]
 
 
 _default_router: Optional[DomainRouter] = None
@@ -108,3 +135,14 @@ def classify_decision_domain(text: str) -> Tuple[DomainType, float]:
     if _default_router is None:
         _default_router = DomainRouter()
     return _default_router.classify(text)
+
+
+def classify_decision_domains(
+    text: str,
+    min_score: int = 1,
+    max_domains: int = 3,
+) -> List[Tuple[DomainType, float]]:
+    global _default_router
+    if _default_router is None:
+        _default_router = DomainRouter()
+    return _default_router.classify_multi(text, min_score=min_score, max_domains=max_domains)

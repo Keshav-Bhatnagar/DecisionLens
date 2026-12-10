@@ -45,6 +45,17 @@ PRIMARY_DOMAINS = {
     "w3.org",
     "nist.gov",
     "sec.gov",
+    "meity.gov.in",
+    "indiacode.gov.in",
+    "rbi.org.in",
+    "sebi.gov.in",
+    "incometaxindia.gov.in",
+    "owasp.org",
+    "finops.org",
+    "sre.google",
+    "dora.dev",
+    "commonpaper.com",
+    "bonterms.com",
 }
 
 SECONDARY_DOMAINS = {
@@ -471,6 +482,7 @@ def analyze_evidence_and_synthesize(
     question: str,
     narrow_query: str,
     raw_results: List[dict],
+    persist_verified: bool = False,
 ) -> ResearchFindingItem:
     """
     Evaluate retrieved sources, classify provenance, prioritize primary sources,
@@ -641,6 +653,16 @@ def analyze_evidence_and_synthesize(
         synthesis_lines.append(f"Derived from secondary industry sources: {'; '.join(secondary_cits[:2])}.")
 
     synthesis_text = " ".join(synthesis_lines)
+
+    if overall_verified and persist_verified:
+        try:
+            from app.services.rag.domain_rag import get_domain_rag_service
+            get_domain_rag_service().ingest_verified_web_findings(
+                finding_text=synthesis_text,
+                sources=[s.model_dump() for s in sources],
+            )
+        except Exception as exc:
+            logger.debug("Skipping live research cache ingestion: %s", exc)
 
     return ResearchFindingItem(
         id=f"res_{gap_id}_{int(datetime.now(timezone.utc).timestamp())}",

@@ -592,6 +592,12 @@ class StructuringResponse(BaseModel):
 # Gap Detection & Resolution Schemas (Phase 7)
 # ==========================================
 
+class GapQuickOption(BaseModel):
+    label: str = Field(..., description="Short user-facing option label (2-6 words)")
+    description: str = Field(..., description="Concise implication of choosing this option")
+    answer_text: str = Field(..., description="Grounded answer text recorded when selected")
+
+
 class GapItem(BaseModel):
     id: str = Field(..., description="Unique gap identifier (e.g. gap_1)")
     title: Optional[str] = Field(None, description="Concise label describing the information gap")
@@ -613,6 +619,10 @@ class GapItem(BaseModel):
     )
     recommended_resolution_method: str = Field(
         "ask_user", description="'ask_user' (internal/preference/criteria) or 'web_research' (external/benchmark facts)"
+    )
+    quick_options: List[GapQuickOption] = Field(
+        default_factory=list,
+        description="2-3 question-specific quick resolution options tailored to this gap",
     )
     status: str = Field(
         "pending",
@@ -1342,6 +1352,7 @@ class RagCitation(BaseModel):
     chunk_id: str
     document_name: str = "Attached document"
     attachment_id: Optional[int] = None
+    source_url: Optional[str] = None
     content: str
     score: float = 0.0
 

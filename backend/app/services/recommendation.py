@@ -104,9 +104,10 @@ OUTPUT JSON SCHEMA:
   "supporting_evidence": [
     {
       "claim": "Evidence claim text",
-      "source": "Source title",
-      "url": "Source URL or null",
-      "relevance": "High/medium relevance explanation"
+      "source_title": "Authoritative source or document title",
+      "source_url": "Official URL from domain_architectural_guidelines / web research, or null",
+      "evidence_type": "domain_standard" | "research_claim" | "document_excerpt" | "user_fact" | "framework_metric" | "folder_memory",
+      "reliability": "high" | "medium" | "low"
     }
   ],
   "assumptions": [
@@ -2082,6 +2083,22 @@ def build_grounded_alternatives(
     return alternatives
 
 
+def _clean_excerpt(text: str, max_len: int = 180) -> str:
+    """Trim leading mid-word fragments from chunk overlap and truncate on word boundaries."""
+    cleaned = " ".join((text or "").split())
+    if not cleaned:
+        return ""
+    # If chunk starts mid-word (lowercase) or with stray punctuation, skip to next word/sentence
+    if cleaned[0].islower() or cleaned[0] in ",.;:)]":
+        first_space = cleaned.find(" ")
+        if 0 < first_space < len(cleaned) - 10:
+            cleaned = cleaned[first_space + 1 :].lstrip()
+    if len(cleaned) > max_len:
+        cut = cleaned[:max_len].rsplit(" ", 1)[0].rstrip(",.;:")
+        return (cut or cleaned[:max_len]) + "..."
+    return cleaned
+
+
 def generate_mock_synthesis(
     decision: Decision,
     user_priorities: Optional[List[str]] = None,
@@ -2184,22 +2201,6 @@ def generate_mock_synthesis(
         domain = "BUSINESS"
     domain_upper = domain.upper()
 
-    # Supporting evidence gathering
-    def _clean_excerpt(text: str, max_len: int = 180) -> str:
-        """Trim leading mid-word fragments from chunk overlap and truncate on word boundaries."""
-        cleaned = " ".join((text or "").split())
-        if not cleaned:
-            return ""
-        # If chunk starts mid-word (lowercase) or with stray punctuation, skip to next word/sentence
-        if cleaned[0].islower() or cleaned[0] in ",.;:)]":
-            first_space = cleaned.find(" ")
-            if 0 < first_space < len(cleaned) - 10:
-                cleaned = cleaned[first_space + 1 :].lstrip()
-        if len(cleaned) > max_len:
-            cut = cleaned[:max_len].rsplit(" ", 1)[0].rstrip(",.;:")
-            return (cut or cleaned[:max_len]) + "..."
-        return cleaned
-
     supporting_evidence: List[SupportingEvidenceItem] = []
     research_list = research.get("research", []) if isinstance(research, dict) else (research if isinstance(research, list) else [])
 
@@ -2298,8 +2299,8 @@ def generate_mock_synthesis(
     except Exception as exc:
         logger.warning(f"Failed to gather RAG document evidence in mock synthesis: {exc}")
 
-    # Gather Domain RAG standards (for technical/business decisions only)
-    if domain_upper in ("SOFTWARE", "PRODUCT", "TECH", "BUSINESS"):
+    # Gather multi-domain RAG standards across all non-personal domains with verified source URLs
+    if domain_upper not in ("PERSONAL", "LIFESTYLE"):
         try:
             from app.services.rag.domain_rag import get_domain_rag_service
             domain_rag = get_domain_rag_service()
@@ -2308,20 +2309,23 @@ def generate_mock_synthesis(
             matched_domain, guidelines = domain_rag.guidelines_for_decision(
                 decision,
                 query or f"{domain.lower()} standards",
-                top_k=2,
+                top_k=3,
             )
-            for g in guidelines:
+            for idx_g, g in enumerate(guidelines):
                 score = g.get("score")
-                if isinstance(score, (int, float)) and score < 0.20:
+                if idx_g > 0 and isinstance(score, (int, float)) and score < 0.12:
                     continue
-                domain_name = g.get("metadata", {}).get("domain", (matched_domain.value if matched_domain else domain).title())
+                meta = g.get("metadata") or {}
+                domain_name = meta.get("domain", (matched_domain.value if matched_domain else domain).title())
+                src_title = meta.get("source_title") or f"Best Practice Guide ({domain_name.upper()})"
+                src_url = meta.get("source_url")
                 content = _clean_excerpt(g.get("content", ""), max_len=180)
                 if content:
                     supporting_evidence.append(
                         SupportingEvidenceItem(
                             claim=content,
-                            source_title=f"Best Practice Guide ({domain_name.upper()})",
-                            source_url=None,
+                            source_title=src_title,
+                            source_url=src_url,
                             evidence_type="domain_standard",
                             reliability="high",
                         )
@@ -2745,13 +2749,17 @@ def execute_hosted_synthesis(
         logger.warning(f"Failed to gather RAG document excerpts for hosted synthesis: {exc}")
 
     domain_guidelines = []
-    if domain_upper in ("SOFTWARE", "PRODUCT", "TECH", "BUSINESS"):
+    if domain_upper not in ("PERSONAL", "LIFESTYLE"):
         try:
             from app.services.rag.domain_rag import get_domain_rag_service
             domain_rag = get_domain_rag_service()
             domain_rag.initialize_knowledge_bases()
             query = f"{decision.title or ''} {decision.problem_statement or ''}".strip()
-            domain_guidelines = domain_rag.retrieve_guidelines(query=query or f"{domain.lower()} best practices", top_k=2)
+            _, domain_guidelines = domain_rag.guidelines_for_decision(
+                decision,
+                query or f"{domain.lower()} best practices",
+                top_k=3,
+            )
         except Exception as exc:
             logger.warning(f"Failed to gather domain guidelines for hosted synthesis: {exc}")
 
@@ -3018,9 +3026,65 @@ def execute_hosted_synthesis(
             if isinstance(alt, dict) and not alt.get("tradeoffs"):
                 alt["tradeoffs"] = (
                     alt.get("summary")
+                    or alt.get("tradeoff_analysis")
                     or alt.get("why_not_recommended")
                     or "Evaluated against decision criteria and operational constraints."
                 )
+
+    raw_evidence = parsed.get("supporting_evidence")
+    if not isinstance(raw_evidence, list):
+        raw_evidence = []
+    normalized_evidence: List[Dict[str, Any]] = []
+    existing_urls = set()
+    existing_titles = set()
+    type_fallback_titles = {
+        "user_fact": "Decision Context / User Statement",
+        "research_claim": "Verified Web Research",
+        "domain_standard": "Authoritative Domain Standard",
+        "document_excerpt": "Attached Internal Document",
+        "framework_metric": "Deterministic Weighted Decision Matrix",
+        "folder_memory": "Workspace Historical Precedent",
+        "assumption": "Unverified Operating Assumption",
+        "conflicting_or_unknown": "Conflicting Evidence Finding",
+    }
+    for item in raw_evidence:
+        if not isinstance(item, dict):
+            continue
+        ev_type = item.get("evidence_type") or "user_fact"
+        src_title = item.get("source_title") or item.get("source") or type_fallback_titles.get(ev_type, "Decision Record Evidence")
+        src_url = item.get("source_url") or item.get("url")
+        if src_url:
+            existing_urls.add(src_url)
+        existing_titles.add(src_title)
+        normalized_evidence.append({
+            "claim": item.get("claim") or "",
+            "source_title": src_title,
+            "source_url": src_url,
+            "evidence_type": ev_type,
+            "reliability": item.get("reliability") or ("high" if src_url else "medium"),
+        })
+
+    for g in (domain_guidelines or [])[:3]:
+        meta = g.get("metadata") or {}
+        src_title = meta.get("source_title")
+        src_url = meta.get("source_url")
+        if not src_title or (src_url and src_url in existing_urls) or src_title in existing_titles:
+            continue
+        content = _clean_excerpt(g.get("content", ""), max_len=180)
+        if not content:
+            continue
+        if src_url:
+            existing_urls.add(src_url)
+        existing_titles.add(src_title)
+        normalized_evidence.append({
+            "claim": content,
+            "source_title": src_title,
+            "source_url": src_url,
+            "evidence_type": "domain_standard",
+            "reliability": "high",
+        })
+
+    parsed["supporting_evidence"] = normalized_evidence
 
     return DecisionSynthesis.model_validate(parsed)
 
