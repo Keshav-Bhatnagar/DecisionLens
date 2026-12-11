@@ -582,11 +582,31 @@ def test_totp_generator_and_bot_credentials_flow(monkeypatch):
     assert should_attempt_credential_fallback(False, False, "https://accounts.google.com/v3/signin", True) is True
     assert should_attempt_credential_fallback(False, True, "https://accounts.google.com/v3/signin", False) is False
 
+    # Failure note must guide user to invite configured bot email as participant
+    from app.services.meet_runner import _format_prejoin_failure_note
 
-def test_tab_audio_skip_browser_and_audio_chunk_transcription(client, db_session, registered_user):
+    invite_msg = _format_prejoin_failure_note(
+        headless=True,
+        cookies_count=0,
+        page_url="https://accounts.google.com/v3/signin",
+        guest_blocked=True,
+        has_credentials=True,
+        auth_detail="Google security challenge blocked login.",
+        bot_email="bot.invite@example.com",
+    )
+    assert "bot.invite@example.com" in invite_msg
+    assert "participant" in invite_msg.lower()
+
+
+def test_tab_audio_skip_browser_and_audio_chunk_transcription(client, db_session, registered_user, monkeypatch):
     import io
+    import json
     import struct
     import wave
+
+    monkeypatch.setenv("MEET_BOT_EMAIL", "invite.bot@example.com")
+    monkeypatch.setenv("MEET_BOT_PASSWORD", "super_secret_never_leak")
+    monkeypatch.setenv("MEET_BOT_TOTP_SECRET", "JBSWY3DPEHPK3PXP")
 
     headers = {"Authorization": f"Bearer {registered_user['token']}"}
     user = registered_user["user"]
@@ -644,4 +664,8 @@ def test_tab_audio_skip_browser_and_audio_chunk_transcription(client, db_session
     assert chunk_data["status"] == "active"
     assert chunk_data["audio_chunks_received"] == 1
     assert "Alice (Meet):" in chunk_data["raw_transcript"]
+    assert chunk_data["bot_invite_email"] == "invite.bot@example.com"
+    serialized = json.dumps(chunk_data)
+    assert "super_secret_never_leak" not in serialized
+    assert "JBSWY3DPEHPK3PXP" not in serialized
 

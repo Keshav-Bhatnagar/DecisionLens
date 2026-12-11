@@ -1798,6 +1798,7 @@ export interface GoogleMeetBotSession {
   private_chat_url?: string | null;
   private_message_count: number;
   runner_note?: string | null;
+  bot_invite_email?: string | null;
   audio_chunks_received?: number;
   pending_chunks?: number;
   buffered_seconds?: number;

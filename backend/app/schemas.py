@@ -1441,6 +1441,10 @@ class GoogleMeetBotSessionResponse(BaseModel):
     private_chat_url: Optional[str] = None
     private_message_count: int = 0
     runner_note: Optional[str] = None
+    bot_invite_email: Optional[str] = Field(
+        None,
+        description="Public Google email of the configured bot account users can invite to their Meet/Calendar event",
+    )
     audio_chunks_received: int = 0
     pending_chunks: int = 0
     buffered_seconds: int = 0

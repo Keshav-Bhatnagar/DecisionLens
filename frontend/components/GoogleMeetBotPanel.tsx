@@ -61,6 +61,7 @@ export default function GoogleMeetBotPanel({
   const [activeTab, setActiveTab] = useState<"speech" | "private_chat">("speech");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedBotEmail, setCopiedBotEmail] = useState(false);
 
   // Live Speech Streaming state
   const [speechSpeaker, setSpeechSpeaker] = useState("Speaker");
@@ -216,6 +217,34 @@ export default function GoogleMeetBotPanel({
     navigator.clipboard.writeText(inviteUrl);
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 2500);
+  };
+
+  const handleCopyBotEmail = (email: string) => {
+    navigator.clipboard.writeText(email);
+    setCopiedBotEmail(true);
+    setTimeout(() => setCopiedBotEmail(false), 2500);
+  };
+
+  const handleRetrySendBot = async () => {
+    const targetUrl = meetUrlInput.trim() || activeSession?.meet_url;
+    if (!targetUrl || isJoining) return;
+    setIsJoining(true);
+    setErrorMsg(null);
+    try {
+      const session = await joinGoogleMeetBot(
+        decisionId,
+        targetUrl,
+        botNameInput.trim() || "DecisionLens Bot",
+        "en",
+        true
+      );
+      setActiveSession(session);
+      refreshSessions();
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Could not re-dispatch bot.");
+    } finally {
+      setIsJoining(false);
+    }
   };
 
   const handleSendSpeechChunk = async (e?: React.FormEvent) => {
@@ -819,10 +848,67 @@ export default function GoogleMeetBotPanel({
                 className="min-h-[240px] max-h-[360px] overflow-y-auto space-y-1.5 p-2.5 bg-[#F5F1E8] dark:bg-[#1C1917] border border-[#cfc7b2]/40 dark:border-[#38332C]/40 text-[13px] font-mono leading-relaxed"
               >
                 {!activeSession.raw_transcript ? (
-                  <div className="text-center py-10 px-4 text-[#6e655a] dark:text-[#A89F91] space-y-3">
-                    <p className="max-w-xl mx-auto">
+                  <div className="text-center py-8 px-4 text-[#6e655a] dark:text-[#A89F91] space-y-3">
+                    <p className="max-w-xl mx-auto text-[#1d1d1b] dark:text-[#F0EAE1] font-medium">
                       {activeSession.runner_note || "Listening for speech in Google Meet..."}
                     </p>
+                    {(activeSession.status === "failed" ||
+                      /blocked|challenge|sign in|login|invited participant|host controls/i.test(
+                        activeSession.runner_note || ""
+                      )) && (
+                      <div className="max-w-lg mx-auto p-3.5 rounded-md bg-[#EDE5D5] dark:bg-[#221F1C] border border-[#cfc7b2] dark:border-[#38332C] text-left space-y-2.5 text-xs">
+                        <div className="font-bold text-[#7a4e10] dark:text-[#D4AA50] uppercase tracking-wider text-[11px]">
+                          How to Let DecisionLens Join This Call
+                        </div>
+                        {activeSession.bot_invite_email ? (
+                          <div className="space-y-1.5">
+                            <p className="text-[#4f4b40] dark:text-[#A89F91]">
+                              1. Add DecisionLens as a participant in your Google Meet / Calendar invite (or set Host Controls → Open):
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <code className="px-2 py-1 rounded bg-[#F5F1E8] dark:bg-[#181614] border border-[#cfc7b2] dark:border-[#38332C] font-mono text-[11px] text-[#1d1d1b] dark:text-[#F0EAE1] select-all">
+                                {activeSession.bot_invite_email}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyBotEmail(activeSession.bot_invite_email!)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#1d1d1b] text-[#F4F0E6] dark:bg-[#D4AA50] dark:text-[#181614] text-[11px] font-semibold cursor-pointer"
+                              >
+                                {copiedBotEmail ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                                <span>{copiedBotEmail ? "Copied" : "Copy Bot Email"}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleRetrySendBot}
+                                disabled={isJoining}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#cfc7b2] dark:border-[#38332C] bg-[#F5F1E8] dark:bg-[#181614] text-[#7a4e10] dark:text-[#D4AA50] text-[11px] font-semibold cursor-pointer"
+                              >
+                                <Play className="w-3 h-3" />
+                                <span>{isJoining ? "Retrying..." : "Retry Send Bot"}</span>
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-[#4f4b40] dark:text-[#A89F91]">
+                              1. In Google Meet, set <strong>Host controls → Meeting access → Open</strong>, then retry:
+                            </p>
+                            <button
+                              type="button"
+                              onClick={handleRetrySendBot}
+                              disabled={isJoining}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#cfc7b2] dark:border-[#38332C] bg-[#F5F1E8] dark:bg-[#181614] text-[#7a4e10] dark:text-[#D4AA50] text-[11px] font-semibold cursor-pointer shrink-0"
+                            >
+                              <Play className="w-3 h-3" />
+                              <span>{isJoining ? "Retrying..." : "Retry Send Bot"}</span>
+                            </button>
+                          </div>
+                        )}
+                        <p className="text-[#4f4b40] dark:text-[#A89F91]">
+                          2. Or skip waiting on Google Meet bots completely and stream directly from your browser tab below:
+                        </p>
+                      </div>
+                    )}
                     {!isSharingTabAudio && (
                       <div>
                         <button

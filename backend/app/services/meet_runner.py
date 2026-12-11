@@ -177,42 +177,45 @@ def _format_prejoin_failure_note(
     guest_blocked: bool,
     has_credentials: bool = False,
     auth_detail: str = "",
+    bot_email: str = "",
 ) -> str:
     """Return an honest, actionable status note tailored to local vs cloud-headless execution."""
+    invite_hint = (
+        f"Add '{bot_email}' as a participant in your Meet / Calendar invite (or set Host Controls -> Open)"
+        if bot_email
+        else "Set Google Meet Host Controls -> Meeting access -> Open"
+    )
     if not headless:
         if auth_detail:
-            return auth_detail
+            return f"{auth_detail} ({invite_hint}.)"
         if guest_blocked:
             return (
-                "Guest access blocked by Meet — sign in with a Bot/Domain Google account in the opened "
-                "window (or set Meet Host Controls to Open)."
+                f"Guest access blocked by Meet — {invite_hint}, or sign in once in the opened browser window."
             )
         return "Please sign in once in the opened browser window if Google requires login."
 
     if auth_detail:
-        return f"{auth_detail} Click 'Share Meet Tab Audio' below to stream participants live."
+        return f"{auth_detail} {invite_hint}, or click 'Share Meet Tab Audio' below."
 
     on_google_login = "accounts.google.com" in (page_url or "").lower()
     if cookies_count == 0 and not has_credentials:
         if guest_blocked or on_google_login:
             return (
-                "Meet requires sign-in on cloud server (no MEET_BOT_COOKIES_B64 or MEET_BOT_EMAIL configured). "
-                "Click 'Share Meet Tab Audio' below for instant 1-click capture, or set Meet Host Controls to Open."
+                "Meet blocked guest entry on cloud server — set Host Controls -> Open, configure MEET_BOT_COOKIES_B64, "
+                "or click 'Share Meet Tab Audio' below."
             )
         return (
-            "Cloud bot could not enter Google Meet pre-join without credentials or open guest access. "
-            "Click 'Share Meet Tab Audio' below to stream participants live."
+            "Cloud bot could not join Meet pre-join — set Host Controls -> Open or click 'Share Meet Tab Audio' below."
         )
 
     if guest_blocked or on_google_login:
-        return (
-            f"Loaded {cookies_count} cookies from MEET_BOT_COOKIES_B64, but Google requested sign-in/verification "
-            "on this server IP. Click 'Share Meet Tab Audio' below to capture participants immediately."
+        prefix = (
+            f"Loaded {cookies_count} cookies from MEET_BOT_COOKIES_B64, but Google requested verification."
+            if cookies_count > 0
+            else "Google Meet blocked entry without verification."
         )
-    return (
-        "Bot could not find 'Ask to join' / 'Join now' in headless Meet — click 'Share Meet Tab Audio' "
-        "below to transcribe call audio live."
-    )
+        return f"{prefix} {invite_hint}, or click 'Share Meet Tab Audio' below."
+    return f"Could not reach Meet join button — {invite_hint}, or click 'Share Meet Tab Audio' below."
 
 
 def should_attempt_credential_fallback(
@@ -1620,6 +1623,7 @@ class MeetBotRunner:
                             guest_blocked=guest_blocked,
                             has_credentials=has_credentials,
                             auth_detail=auth_detail,
+                            bot_email=bot_email,
                         )
                         logger.warning(
                             "Meet pre-join failed (session=%s headless=%s cookies=%d url=%s blocked=%s)",
@@ -1629,7 +1633,8 @@ class MeetBotRunner:
                             page.url,
                             guest_blocked,
                         )
-                        self._update_status("connecting", note_msg)
+                        fail_status = "failed" if (self.headless and (guest_blocked or auth_detail)) else "connecting"
+                        self._update_status(fail_status, note_msg)
 
                     # Start Windows WASAPI speaker loopback fallback thread alongside WebRTC capture
                     threading.Thread(
@@ -1718,9 +1723,14 @@ class MeetBotRunner:
                         try:
                             blocked_loc = page.locator("text=/You can't join|You cannot join|aren't allowed to join/i").first
                             if blocked_loc.count() > 0 and blocked_loc.is_visible():
+                                block_hint = (
+                                    f"Add '{bot_email}' as a participant in your Meet / Calendar invite (or set Host Controls -> Open)"
+                                    if bot_email
+                                    else "Set Google Meet Host Controls -> Meeting access -> Open"
+                                )
                                 self._update_status(
                                     "failed",
-                                    "Google Meet blocked guest access — sign in once with a dedicated Bot/Domain Google account in the bot browser.",
+                                    f"Google Meet blocked bot entry — {block_hint}, or click 'Share Meet Tab Audio' below.",
                                 )
                                 break
                             ended_loc = page.locator(

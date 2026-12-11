@@ -27,7 +27,12 @@ from app.services.meeting_bot import (
     ingest_speech_chunk,
     validate_google_meet_url,
 )
-from app.services.meet_runner import get_runner_pending_stats, start_meet_bot_background, stop_meet_bot
+from app.services.meet_runner import (
+    _load_meet_bot_credentials,
+    get_runner_pending_stats,
+    start_meet_bot_background,
+    stop_meet_bot,
+)
 
 logger = logging.getLogger("decisionlens.api.meeting_bot")
 
@@ -48,6 +53,7 @@ def _to_session_response(
 
     meta = session.metadata_json or {}
     pending_chunks, buffered_seconds = get_runner_pending_stats(session.id)
+    bot_email, _, _ = _load_meet_bot_credentials()
     return GoogleMeetBotSessionResponse(
         id=session.id,
         decision_id=session.decision_id,
@@ -66,6 +72,7 @@ def _to_session_response(
         private_chat_url=f"/meet-chat/{session.private_chat_token}",
         private_message_count=msg_count,
         runner_note=meta.get("runner_note"),
+        bot_invite_email=bot_email or None,
         audio_chunks_received=int(meta.get("audio_chunks_received") or 0),
         pending_chunks=pending_chunks,
         buffered_seconds=buffered_seconds,
