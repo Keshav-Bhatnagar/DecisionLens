@@ -260,6 +260,20 @@ def _cleanup_stale_profile_locks(profile_dir: Path) -> None:
             pass
 
 
+def _describe_page_screen(page) -> str:
+    """Return sanitized host/path + visible heading for actionable Google auth diagnostics."""
+    parsed_u = urlparse(page.url or "")
+    safe_loc = f"{parsed_u.netloc}{parsed_u.path}"[:90] if parsed_u.netloc else "unknown"
+    heading_txt = ""
+    try:
+        h1 = page.locator("h1").first
+        if h1.count() > 0 and h1.is_visible():
+            heading_txt = (h1.inner_text() or "").strip()[:60]
+    except Exception:
+        pass
+    return f"{safe_loc}{f' · {heading_txt}' if heading_txt else ''}"
+
+
 def _attempt_google_account_signin(
     page,
     email: str,
@@ -270,7 +284,8 @@ def _attempt_google_account_signin(
 ) -> tuple[bool, str]:
     """
     Attempt automated sign-in into accounts.google.com using dedicated Bot Gmail env credentials.
-    Handles Google Account Chooser, direct ServiceLogin fallback, and stops cleanly on CAPTCHA/2FA challenges.
+    Handles Google Account Chooser, /confirmidentifier ('Verify it's you' -> Next), direct
+    ServiceLogin fallback, and stops cleanly on CAPTCHA/2FA challenges.
     Returns (signed_in_ok, failure_detail).
     """
     if not email or not password:
@@ -292,47 +307,83 @@ def _attempt_google_account_signin(
             page.goto(login_url, wait_until="domcontentloaded", timeout=15000)
             page.wait_for_timeout(600)
 
-        if "accounts.google.com" not in (page.url or "").lower():
+        cur_url_low = (page.url or "").lower()
+        if "meet.google.com" in cur_url_low and "accounts.google.com" not in cur_url_low:
+            return True, ""
+        if "accounts.google.com" not in cur_url_low:
             return False, ""
 
         # Step 0: Handle Google Account Chooser if prior sessions are listed
         email_input = page.locator("input[type='email'], #identifierId").first
-        if email_input.count() == 0 or not email_input.is_visible():
+        pwd_input = page.locator("input[type='password'], input[name='Passwd']").first
+        if (email_input.count() == 0 or not email_input.is_visible()) and (
+            pwd_input.count() == 0 or not pwd_input.is_visible()
+        ):
             listed_acct = page.locator(f"[data-identifier='{email}']").first
             if listed_acct.count() > 0 and listed_acct.is_visible():
                 listed_acct.click()
-                page.wait_for_timeout(600)
+                page.wait_for_timeout(800)
             else:
                 use_another = page.locator("text=/Use another account|Add another account/i").first
                 if use_another.count() > 0 and use_another.is_visible():
                     use_another.click()
                     page.wait_for_timeout(600)
 
-        # Step 1: Email entry (when email input is visible; skip directly to password if account tile selected)
-        pwd_input = page.locator("input[type='password'], input[name='Passwd']").first
+        cur_url_low = (page.url or "").lower()
+        if "meet.google.com" in cur_url_low and "accounts.google.com" not in cur_url_low:
+            return True, ""
+
+        # Step 1: Email entry OR /v3/signin/confirmidentifier ('Verify it’s you' -> Next button)
         if pwd_input.count() == 0 or not pwd_input.is_visible():
-            if status_cb:
-                status_cb("connecting", "Submitting bot email...")
-            email_input.wait_for(state="visible", timeout=6000)
-            email_input.fill(email)
             next_btn = page.locator("#identifierNext button, #identifierNext, button:has-text('Next')").first
-            next_btn.click()
+            step1_deadline = time.monotonic() + 6.0
+            did_submit_identifier = False
+            while time.monotonic() < step1_deadline:
+                cur_url_low = (page.url or "").lower()
+                if "meet.google.com" in cur_url_low and "accounts.google.com" not in cur_url_low:
+                    return True, ""
+                if pwd_input.count() > 0 and pwd_input.is_visible():
+                    did_submit_identifier = True
+                    break
+                if email_input.count() > 0 and email_input.is_visible():
+                    if status_cb:
+                        status_cb("connecting", "Submitting bot email...")
+                    email_input.fill(email)
+                    next_btn.click()
+                    did_submit_identifier = True
+                    break
+                if "confirmidentifier" in cur_url_low or (
+                    next_btn.count() > 0 and next_btn.is_visible()
+                ):
+                    if status_cb:
+                        status_cb("connecting", "Confirming bot account verification...")
+                    if next_btn.count() > 0 and next_btn.is_visible():
+                        next_btn.click()
+                        did_submit_identifier = True
+                        break
+                time.sleep(0.25)
+
+            if not did_submit_identifier and (pwd_input.count() == 0 or not pwd_input.is_visible()):
+                return False, f"Google sign-in halted before email/confirm step ({_describe_page_screen(page)})."
 
         # Step 2: Wait for password prompt or security/CAPTCHA gate
         challenge_loc = page.locator(
-            "text=/browser or app may not be secure|Type the text you hear|Verify it's you|CAPTCHA/i"
+            "text=/browser or app may not be secure|Type the text you hear|CAPTCHA|Confirm you['’]re not a robot/i"
         ).first
 
         deadline = time.monotonic() + 8.0
         while time.monotonic() < deadline:
+            cur_url_low = (page.url or "").lower()
+            if "meet.google.com" in cur_url_low and "accounts.google.com" not in cur_url_low:
+                return True, ""
             if pwd_input.count() > 0 and pwd_input.is_visible():
                 break
             if challenge_loc.count() > 0 and challenge_loc.is_visible():
-                return False, "Google anti-bot/security challenge blocked login."
+                return False, f"Google anti-bot/security challenge blocked login ({_describe_page_screen(page)})."
             time.sleep(0.25)
 
         if pwd_input.count() == 0 or not pwd_input.is_visible():
-            return False, "Google did not display password field (security verification or unknown email)."
+            return False, f"Google did not display password field ({_describe_page_screen(page)})."
 
         if status_cb:
             status_cb("connecting", "Submitting bot password...")
@@ -342,7 +393,7 @@ def _attempt_google_account_signin(
 
         # Step 3: Monitor for redirect back to meet.google.com, TOTP, onboarding prompts, or security challenges
         challenge_post_loc = page.locator(
-            "text=/browser or app may not be secure|Type the text you hear|Verify it's you|CAPTCHA|Confirm you're not a robot/i"
+            "text=/browser or app may not be secure|Type the text you hear|Verify it['’]s you|CAPTCHA|Confirm you['’]re not a robot/i"
         ).first
         onboarding_dismiss_labels = (
             "Not now",
@@ -360,9 +411,9 @@ def _attempt_google_account_signin(
                 return True, ""
 
             if challenge_post_loc.count() > 0 and challenge_post_loc.is_visible():
-                return False, "Google security/CAPTCHA verification paused automatic login — complete once in browser or use Share Meet Tab Audio."
+                return False, f"Google security/CAPTCHA verification paused automatic login ({_describe_page_screen(page)})."
 
-            bad_pwd = page.locator("text=/Wrong password|Couldn't sign you in|Couldn't find your Google Account/i").first
+            bad_pwd = page.locator("text=/Wrong password|Couldn['’]t sign you in|Couldn['’]t find your Google Account/i").first
             if bad_pwd.count() > 0 and bad_pwd.is_visible():
                 return False, "Dedicated bot Gmail email/password was rejected by Google."
 
@@ -381,7 +432,7 @@ def _attempt_google_account_signin(
                     continue
 
             phone_challenge = page.locator(
-                "text=/Check your|Tap Yes on your phone|2-Step Verification|Get a verification code|Confirm it's you/i"
+                "text=/Check your|Tap Yes on your phone|2-Step Verification|Get a verification code|Confirm it['’]s you/i"
             ).first
             if phone_challenge.count() > 0 and phone_challenge.is_visible():
                 if totp_secret and page.locator("button:has-text('Try another way')").count() > 0 and not totp_submitted:
@@ -419,21 +470,15 @@ def _attempt_google_account_signin(
         if "meet.google.com" in (page.url or "").lower() and "accounts.google.com" not in (page.url or "").lower():
             return True, ""
 
-        # Surface sanitized host + path + visible heading so user knows exact Google screen blocking redirect
-        parsed_u = urlparse(page.url or "")
-        safe_loc = f"{parsed_u.netloc}{parsed_u.path}"[:90] if parsed_u.netloc else "unknown"
-        heading_txt = ""
-        try:
-            h1 = page.locator("h1").first
-            if h1.count() > 0 and h1.is_visible():
-                heading_txt = (h1.inner_text() or "").strip()[:60]
-        except Exception:
-            pass
-        detail_suffix = f" ({safe_loc}{f' · {heading_txt}' if heading_txt else ''})"
-        return False, f"Google sign-in paused before redirect{detail_suffix} — complete prompt in opened browser window if local, or use Share Meet Tab Audio."
+        return False, f"Google sign-in paused before redirect ({_describe_page_screen(page)}) — use Share Meet Tab Audio below."
     except Exception as exc:
-        logger.warning("Automated Google bot sign-in did not complete: %s", exc)
-        return False, "Google sign-in could not complete automatically."
+        screen = ""
+        try:
+            screen = _describe_page_screen(page)
+        except Exception:
+            screen = "unknown"
+        logger.warning("Automated Google bot sign-in did not complete (%s): %s", screen, exc)
+        return False, f"Google sign-in paused on {screen} ({type(exc).__name__})."
 
 
 def _click_meet_prejoin_prompts(page, bot_name: str, timeout_sec: float = 15.0) -> tuple[bool, bool, str]:

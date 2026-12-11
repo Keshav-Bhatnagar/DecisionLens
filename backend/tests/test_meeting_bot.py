@@ -574,6 +574,31 @@ def test_totp_generator_and_bot_credentials_flow(monkeypatch):
     assert ok_onb is True
     assert msg_onb == ""
 
+    # Handle /v3/signin/confirmidentifier ('Verify it’s you' -> Next button without email field)
+    class _FakeConfirmIdentifierPage:
+        def __init__(self):
+            self.url = "https://accounts.google.com/v3/signin/confirmidentifier?continue=https://meet.google.com/abc-defg-hij"
+            self.step = "confirm"
+
+        def locator(self, selector):
+            if "h1" in selector:
+                return _FakeLoc(visible=False)
+            if "identifierNext" in selector and "Next" in selector:
+                return _FakeLoc(visible=lambda: self.step == "confirm", on_click=lambda: setattr(self, "step", "pwd"))
+            if "Passwd" in selector:
+                return _FakeLoc(visible=lambda: self.step == "pwd")
+            if "passwordNext" in selector:
+                return _FakeLoc(
+                    visible=lambda: self.step == "pwd",
+                    on_click=lambda: setattr(self, "url", "https://meet.google.com/abc-defg-hij"),
+                )
+            return _FakeLoc(visible=False)
+
+    confirm_page = _FakeConfirmIdentifierPage()
+    ok_conf, msg_conf = _attempt_google_account_signin(confirm_page, email, pwd, totp)
+    assert ok_conf is True
+    assert msg_conf == ""
+
     # Verify stale Chromium lockfiles are unlinked safely without deleting session state
     from app.services.meet_runner import _cleanup_stale_profile_locks
     import tempfile
