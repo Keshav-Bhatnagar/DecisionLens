@@ -1698,7 +1698,12 @@ class MeetBotRunner:
         else:
             profile_ctx = contextlib.nullcontext(settings.storage_path / "meet_bot_profile")
 
-        self._update_status("connecting", "Launching browser to join Google Meet...")
+        self._update_status(
+            "connecting",
+            "Launching browser to join Microsoft Teams..."
+            if _is_teams_url(self.meet_url)
+            else "Launching browser to join Google Meet...",
+        )
 
         try:
             with profile_ctx as raw_profile_dir, sync_playwright() as p:
