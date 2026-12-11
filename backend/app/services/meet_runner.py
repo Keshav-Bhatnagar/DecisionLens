@@ -897,21 +897,16 @@ WEBRTC_AUDIO_HOOK_JS = """
       }
       sinkAudio.play().catch(() => {});
 
-      let recStream = stream;
       try {
         if (AudioCtx) {
           if (!ctx) ctx = new AudioCtx();
           if (ctx.state === 'suspended') ctx.resume().catch(() => {});
           const srcNode = ctx.createMediaStreamSource(stream);
-          const destNode = ctx.createMediaStreamDestination();
-          srcNode.connect(destNode);
-          recStream = destNode.stream;
+          srcNode.connect(ctx.destination);
         }
-      } catch (_) {
-        recStream = stream;
-      }
+      } catch (_) {}
 
-      const rec = mimeType ? new MediaRecorder(recStream, { mimeType }) : new MediaRecorder(recStream);
+      const rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       let trackWebmHeader = null;
 
       rec.onerror = (e) => {
