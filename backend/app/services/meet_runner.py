@@ -639,7 +639,7 @@ def _click_teams_prejoin_prompts(page, bot_name: str, timeout_sec: float = 15.0)
             pass
 
         join_btn = page.locator(
-            "button[data-tid='prejoin-join-button'], button:has-text('Join now'), [role='button']:has-text('Join now')"
+            "button[data-tid='prejoin-join-button'], button:has-text('Join now'), button:has-text('Join meeting'), button:has-text('Join as a guest'), [role='button']:has-text('Join now')"
         ).first
         try:
             if join_btn.count() > 0 and join_btn.is_visible():
@@ -1837,7 +1837,7 @@ class MeetBotRunner:
                         joined_clicked, guest_blocked, join_label = _click_teams_prejoin_prompts(
                             page=page,
                             bot_name=self.bot_name,
-                            timeout_sec=15.0,
+                            timeout_sec=25.0,
                         )
                         auth_detail = ""
                     else:
@@ -1898,15 +1898,21 @@ class MeetBotRunner:
                             f"Clicked '{join_label}' — waiting for host admission or capturing audio.",
                         )
                     else:
-                        note_msg = _format_prejoin_failure_note(
-                            headless=self.headless,
-                            cookies_count=len(loaded_cookies),
-                            page_url=page.url or "",
-                            guest_blocked=guest_blocked,
-                            has_credentials=has_credentials,
-                            auth_detail=auth_detail,
-                            bot_email=bot_email,
-                        )
+                        if is_teams:
+                            note_msg = (
+                                "Could not reach Microsoft Teams Join button (the meeting may require Teams sign-in or timed out loading). "
+                                "Ensure guest access is enabled, or click 'Share Call Tab Audio' below."
+                            )
+                        else:
+                            note_msg = _format_prejoin_failure_note(
+                                headless=self.headless,
+                                cookies_count=len(loaded_cookies),
+                                page_url=page.url or "",
+                                guest_blocked=guest_blocked,
+                                has_credentials=has_credentials,
+                                auth_detail=auth_detail,
+                                bot_email=bot_email,
+                            )
                         logger.warning(
                             "Meet pre-join failed (session=%s headless=%s cookies=%d url=%s blocked=%s)",
                             self.session_id,
