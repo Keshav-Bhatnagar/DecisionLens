@@ -660,9 +660,16 @@ def fetch_live_cost_receipt(
         raise HTTPException(status_code=404, detail="Decision not found")
     verify_decision_access(db, decision, current_user)
 
-    return get_or_build_smart_ledger(
-        decision=decision,
-        db=db,
-        force_refresh=force_refresh,
-        force_mock=force_mock,
-    )
+    try:
+        return get_or_build_smart_ledger(
+            decision=decision,
+            db=db,
+            force_refresh=force_refresh,
+            force_mock=force_mock,
+        )
+    except Exception as exc:
+        logger.exception("Smart ledger computation failed for decision %s: %s", decision_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Smart ledger computation failed: {exc}",
+        )

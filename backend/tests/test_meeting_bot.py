@@ -669,3 +669,46 @@ def test_tab_audio_skip_browser_and_audio_chunk_transcription(client, db_session
     assert "super_secret_never_leak" not in serialized
     assert "JBSWY3DPEHPK3PXP" not in serialized
 
+
+def test_reconcile_orphaned_connecting_meet_sessions(db_session, registered_user, monkeypatch):
+    from app.services.meet_runner import reconcile_orphaned_meet_sessions
+
+    monkeypatch.setenv("MEET_BOT_EMAIL", "invite.bot@example.com")
+    user = registered_user["user"]
+    folder = Folder(name="Orphan Cleanup", owner_id=user.id)
+    db_session.add(folder)
+    db_session.commit()
+
+    decision = Decision(title="Orphan Meet Cleanup", domain="SOFTWARE", owner_id=user.id, folder_id=folder.id)
+    db_session.add(decision)
+    db_session.commit()
+
+    stuck_browser = GoogleMeetBotSession(
+        decision_id=decision.id,
+        meet_url="https://meet.google.com/abc-defg-hij",
+        bot_name="DecisionLens Bot",
+        status="connecting",
+        private_chat_token="tok-orphan-1",
+        metadata_json={"runner_note": "Navigating to Google Meet..."},
+    )
+    active_tab_audio = GoogleMeetBotSession(
+        decision_id=decision.id,
+        meet_url="https://meet.google.com/xyz-uvwx-rst",
+        bot_name="DecisionLens Bot",
+        status="active",
+        private_chat_token="tok-tab-2",
+        metadata_json={"runner_note": "Capturing live Meet tab audio..."},
+    )
+    db_session.add_all([stuck_browser, active_tab_audio])
+    db_session.commit()
+
+    fixed_count = reconcile_orphaned_meet_sessions(db_session=db_session)
+    assert fixed_count == 1
+    db_session.refresh(stuck_browser)
+    db_session.refresh(active_tab_audio)
+
+    assert stuck_browser.status == "failed"
+    assert "Retry Send Bot" in stuck_browser.metadata_json["runner_note"]
+    assert "invite.bot@example.com" in stuck_browser.metadata_json["runner_note"]
+    assert active_tab_audio.status == "active"
+

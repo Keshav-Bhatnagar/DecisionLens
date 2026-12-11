@@ -33,6 +33,12 @@ async def lifespan(app: FastAPI):
         init_db()
     except Exception as exc:
         logger.error(f"init_db failed during lifespan: {exc}")
+    # Clear any zombie browser 'connecting' Meet sessions interrupted by container restart
+    try:
+        from app.services.meet_runner import reconcile_orphaned_meet_sessions
+        reconcile_orphaned_meet_sessions()
+    except Exception as exc:
+        logger.warning(f"Meet bot startup reconciliation skipped: {exc}")
     yield
     # Cleanly dispose database engine on shutdown to prevent Uvicorn hanging on reload
     try:

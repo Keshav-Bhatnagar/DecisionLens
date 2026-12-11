@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from app.models import Decision, Folder, User
+from app.models import Attachment, Decision, Folder, User
 from app.services.smart_ledger import compute_ledger_from_model
 
 
@@ -343,3 +343,67 @@ def test_calibrator_slider_change_scales_savings_monotonically():
     assert "300 km/mo avoided" in low_dist
     assert "600 km/mo avoided" in high_dist
     assert low["summary_value"] != high["summary_value"]
+
+
+def test_ledger_handles_attachments_punctuation_and_live_enrichment_prompt(
+    client: TestClient,
+    ledger_auth_headers: dict,
+    ledger_user: User,
+    ledger_folder: Folder,
+    db_session: Session,
+    monkeypatch,
+):
+    from types import SimpleNamespace
+    import app.services.smart_ledger as smart_ledger
+
+    decision = Decision(
+        owner_id=ledger_user.id,
+        folder_id=ledger_folder.id,
+        title="Redis Cluster vs Single PostgreSQL Instance",
+        problem_statement="Evaluate managed Redis cost vs PostgreSQL during exam spikes. Bad tokens: $ , INR , Rs.,",
+        domain="SOFTWARE",
+        raw_input="Check attachment quote.",
+        points=[],  # Deliberately malformed non-dict JSON to confirm crash resilience
+        gaps={"gaps": []},
+        research=[],
+        recommendation=_base_recommendation("PostgreSQL", "Managed Redis Cluster", 87.0),
+    )
+    db_session.add(decision)
+    db_session.commit()
+    db_session.refresh(decision)
+
+    attachment = Attachment(
+        owner_id=ledger_user.id,
+        decision_id=decision.id,
+        original_name="cloud_quote.pdf",
+        stored_path="/tmp/cloud_quote.pdf",
+        media_type="application/pdf",
+        file_size=1024,
+        extracted_text="Managed Redis Cluster vendor quote is ₹18,500/mo plus $ , ops tax.",
+    )
+    db_session.add(attachment)
+    db_session.commit()
+
+    # Exercise live non-mock LLM parameter extraction path (catches missing corpus/extracted keys)
+    monkeypatch.setenv("TESTING", "0")
+    monkeypatch.setattr(smart_ledger.settings, "ai_provider", "openai", raising=False)
+    monkeypatch.setattr(smart_ledger, "execute_web_search", lambda *a, **kw: [])
+
+    def _fake_create(**kwargs):
+        msg = SimpleNamespace(content='{"ledger_title": "POSTGRES VS REDIS", "eng_hours_saved_weekly": 5}')
+        return SimpleNamespace(choices=[SimpleNamespace(message=msg)])
+
+    fake_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=_fake_create)))
+    monkeypatch.setattr(smart_ledger, "get_llm_client_and_model", lambda task="default": (fake_client, "gpt-4o-mini", "openai"))
+
+    res = client.post(
+        f"/api/decisions/{decision.id}/live-cost-receipt",
+        headers=ledger_auth_headers,
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["ledger_title"] == "POSTGRES VS REDIS"
+    assert "1 Attachment" in data["stage_connection"]["stage1_sources"]
+    ctrls = {c["key"]: c for c in data["calibrator_controls"]}
+    assert ctrls["baseline_monthly_cost"]["value"] == 18500
+    assert ctrls["eng_hours_saved_weekly"]["value"] == 5.0

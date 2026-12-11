@@ -1884,3 +1884,49 @@ def stop_meet_bot(session_id: int, wait_timeout: float = 0.0) -> None:
     if runner and wait_timeout > 0 and runner._thread and runner._thread.is_alive():
         runner._thread.join(timeout=wait_timeout)
 
+
+def reconcile_orphaned_meet_sessions(db_session=None) -> int:
+    """Mark orphaned browser 'connecting' Meet sessions as failed after server restart."""
+    from sqlalchemy import select
+    from sqlalchemy.orm.attributes import flag_modified
+    import app.database as app_db
+
+    owns_db = db_session is None
+    db = app_db.SessionLocal() if owns_db else db_session
+    updated = 0
+    try:
+        rows = db.scalars(
+            select(GoogleMeetBotSession).where(GoogleMeetBotSession.status == "connecting")
+        ).all()
+        bot_email, _, _ = _load_meet_bot_credentials()
+        invite_hint = (
+            f" after adding '{bot_email}' as a participant"
+            if bot_email
+            else ""
+        )
+        for sess in rows:
+            if sess.id in _ACTIVE_RUNNERS:
+                continue
+            meta = dict(sess.metadata_json or {})
+            prev_note = str(meta.get("runner_note") or "")
+            if "tab audio" in prev_note.lower():
+                continue
+            sess.status = "failed"
+            meta["runner_note"] = (
+                f"Bot session was interrupted on server restart ({prev_note or 'connecting'}). "
+                f"Click 'Retry Send Bot'{invite_hint} or use 'Share Meet Tab Audio (1-Click)'."
+            )
+            sess.metadata_json = meta
+            flag_modified(sess, "metadata_json")
+            updated += 1
+        if updated:
+            db.commit()
+            logger.info("Reconciled %d orphaned connecting Meet bot session(s) on startup.", updated)
+        return updated
+    except Exception as exc:
+        logger.warning("Could not reconcile orphaned Meet sessions: %s", exc)
+        return 0
+    finally:
+        if owns_db:
+            db.close()
+

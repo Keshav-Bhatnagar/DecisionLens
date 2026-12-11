@@ -415,11 +415,13 @@ export default function SynthesisPanel({
   // Smart Stage-Connected AI Decision Ledger & Interactive Calibrator
   const [liveReceipt, setLiveReceipt] = useState<LiveCostReceiptResponse | null>(null);
   const [loadingLiveReceipt, setLoadingLiveReceipt] = useState(false);
+  const [ledgerError, setLedgerError] = useState<string | null>(null);
   const [calValues, setCalValues] = useState<Record<string, number>>({});
   const autoFetchedLedgerRef = useRef<number | null>(null);
 
   const handleFetchLiveReceipt = async (forceRefresh = false) => {
     setLoadingLiveReceipt(true);
+    setLedgerError(null);
     try {
       const data = await fetchLiveCostReceipt(decisionId, forceRefresh);
       setLiveReceipt(data);
@@ -428,8 +430,9 @@ export default function SynthesisPanel({
         initialVals[ctrl.key] = ctrl.value;
       });
       setCalValues(initialVals);
-    } catch (err) {
+    } catch (err: any) {
       console.warn("Could not fetch smart stage-connected ledger:", err);
+      setLedgerError(err?.message || "Could not compute smart stage-connected ledger.");
     } finally {
       setLoadingLiveReceipt(false);
     }
@@ -437,6 +440,7 @@ export default function SynthesisPanel({
 
   useEffect(() => {
     setLiveReceipt(null);
+    setLedgerError(null);
     setCalValues({});
     autoFetchedLedgerRef.current = null;
   }, [decisionId]);
@@ -1453,9 +1457,15 @@ jobs:
                       </>
                     ) : (
                       <div className="py-2.5 px-3 rounded-none bg-[#E5DEC9]/75 dark:bg-[#181614] border border-dashed border-[#cfc7b2] dark:border-[#38332C] text-[11px] text-[#4f4b40] dark:text-[#A89F91] leading-relaxed">
-                        {loadingLiveReceipt
-                          ? "Computing verified money, time, distance, fuel & CO₂e savings from Stage 1–3..."
-                          : <>Click <strong>Build Smart Ledger</strong> above to compute verified savings proof for <strong>{displaySynthesis.domain}</strong>.</>}
+                        {loadingLiveReceipt ? (
+                          "Computing verified money, time, distance, fuel & CO₂e savings from Stage 1–3..."
+                        ) : ledgerError ? (
+                          <span className="text-[#8d331d] dark:text-[#e89d8b]">
+                            {ledgerError} Click <strong>Build Smart Ledger</strong> above to retry.
+                          </span>
+                        ) : (
+                          <>Click <strong>Build Smart Ledger</strong> above to compute verified savings proof for <strong>{displaySynthesis.domain}</strong>.</>
+                        )}
                       </div>
                     )}
 

@@ -15,6 +15,7 @@ Never pads inapplicable metrics with fake numbers or noisy N/A rows.
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 from datetime import datetime, timezone
@@ -47,6 +48,8 @@ def format_compact_currency(
     amount: float, currency_symbol: str = "₹", suffix: str = ""
 ) -> str:
     """Format monetary values cleanly with INR grouping or standard comma grouping."""
+    if not isinstance(amount, (int, float)) or not math.isfinite(amount):
+        amount = 0.0
     sign = "-" if amount < 0 else ""
     abs_val = abs(amount)
 
@@ -79,6 +82,8 @@ def format_compact_currency(
 
 def _format_num(val: float, decimals: int = 1) -> str:
     """Format float compactly without trailing zeros when integer."""
+    if not isinstance(val, (int, float)) or not math.isfinite(val):
+        val = 0.0
     if abs(val - round(val)) < 0.05:
         return f"{int(round(val)):,}"
     return f"{val:,.{decimals}f}"
@@ -86,25 +91,29 @@ def _format_num(val: float, decimals: int = 1) -> str:
 
 def _collect_decision_corpus(decision: Decision, db: Session) -> Dict[str, Any]:
     """Gather structured Stage 1-3 data cleanly for deterministic extraction."""
-    points = decision.points or {}
-    gaps_data = decision.gaps or {}
-    rec = decision.recommendation or {}
-    analysis = decision.analysis or {}
+    points = decision.points if isinstance(decision.points, dict) else {}
+    gaps_data = decision.gaps if isinstance(decision.gaps, dict) else {}
+    rec = decision.recommendation if isinstance(decision.recommendation, dict) else {}
+    analysis = decision.analysis if isinstance(decision.analysis, dict) else {}
 
-    facts_raw = points.get("facts") or points.get("verified_facts") or []
-    constraints_raw = points.get("constraints") or []
-    goals_raw = points.get("goals") or []
+    raw_facts = points.get("facts") or points.get("verified_facts") or []
+    raw_constraints = points.get("constraints") or []
+    raw_goals = points.get("goals") or []
+    facts_raw = raw_facts if isinstance(raw_facts, list) else []
+    constraints_raw = raw_constraints if isinstance(raw_constraints, list) else []
+    goals_raw = raw_goals if isinstance(raw_goals, list) else []
 
     def _to_text(item: Any) -> str:
         if isinstance(item, dict):
             return str(item.get("statement") or item.get("text") or item.get("label") or "")
-        return str(item)
+        return "" if item is None else str(item)
 
     facts = [_to_text(f) for f in facts_raw if _to_text(f).strip()]
     constraints = [_to_text(c) for c in constraints_raw if _to_text(c).strip()]
     goals = [_to_text(g) for g in goals_raw if _to_text(g).strip()]
 
-    gaps_list = gaps_data.get("gaps") or gaps_data.get("items") or []
+    raw_gaps = gaps_data.get("gaps") or gaps_data.get("items") or []
+    gaps_list = raw_gaps if isinstance(raw_gaps, list) else []
     resolved_statuses = {"answered", "partially_resolved", "resolved", "researched", "research_completed"}
     resolved_gaps = [
         g for g in gaps_list
@@ -129,9 +138,9 @@ def _collect_decision_corpus(decision: Decision, db: Session) -> Dict[str, Any]:
         .all()
     )
     attachment_texts = [
-        f"{a.filename or ''}: {(a.extracted_text or '')[:1200]}"
+        f"{(getattr(a, 'original_name', None) or '')}: {(getattr(a, 'extracted_text', None) or '')[:1200]}"
         for a in attachments
-        if (a.extracted_text or a.filename)
+        if (getattr(a, "extracted_text", None) or getattr(a, "original_name", None))
     ]
 
     stage1_sources: List[str] = []
@@ -144,8 +153,9 @@ def _collect_decision_corpus(decision: Decision, db: Session) -> Dict[str, Any]:
     if not stage1_sources:
         stage1_sources.append("Title Context")
 
-    canonical = rec.get("canonical_result") or {}
-    alternatives = rec.get("alternatives_considered") or []
+    canonical = rec.get("canonical_result") if isinstance(rec.get("canonical_result"), dict) else {}
+    raw_alts = rec.get("alternatives_considered")
+    alternatives = raw_alts if isinstance(raw_alts, list) else []
     winner_name = (
         canonical.get("winner_option_name")
         or next(
@@ -199,15 +209,18 @@ def _collect_decision_corpus(decision: Decision, db: Session) -> Dict[str, Any]:
     user_text = "\n".join(c for c in text_chunks if c.strip())
 
     research_sources: List[str] = []
-    research_dict = decision.research or {}
-    for src in (research_dict.get("sources") or research_dict.get("results") or []):
-        if isinstance(src, dict) and src.get("url"):
-            research_sources.append(str(src["url"]))
+    research_dict = decision.research if isinstance(decision.research, dict) else {}
+    raw_research_list = research_dict.get("sources") or research_dict.get("results") or []
+    if isinstance(raw_research_list, list):
+        for src in raw_research_list:
+            if isinstance(src, dict) and src.get("url"):
+                research_sources.append(str(src["url"]))
 
+    blunder_shield = rec.get("blunder_shield") if isinstance(rec.get("blunder_shield"), dict) else {}
     return {
         "decision_id": decision.id,
         "title": decision.title or "Decision Analysis",
-        "domain": (decision.domain or analysis.get("domain") or "GENERAL").upper(),
+        "domain": str(decision.domain or analysis.get("domain") or "GENERAL").upper(),
         "user_text": user_text,
         "facts": facts,
         "constraints": constraints,
@@ -224,7 +237,7 @@ def _collect_decision_corpus(decision: Decision, db: Session) -> Dict[str, Any]:
         "is_stale": bool(rec.get("is_stale", False)),
         "has_synthesis": bool(rec.get("headline") or rec.get("confidence_assessment")),
         "research_sources": research_sources,
-        "blunder_shield": rec.get("blunder_shield") or {},
+        "blunder_shield": blunder_shield,
     }
 
 
@@ -258,9 +271,17 @@ def _detect_currency(text: str) -> Tuple[str, str]:
     return "₹" if inr_signals else "$", "INR" if inr_signals else "USD"
 
 
-def _normalize_money_token(raw_num: str, unit: str, period: str) -> float:
+def _normalize_money_token(raw_num: str, unit: str, period: str) -> Optional[float]:
     """Convert matched currency number + scale unit + period into monthly float."""
-    val = float(raw_num.replace(",", ""))
+    cleaned = (raw_num or "").replace(",", "").strip()
+    if not cleaned or cleaned == ".":
+        return None
+    try:
+        val = float(cleaned)
+    except ValueError:
+        return None
+    if not math.isfinite(val):
+        return None
     u = (unit or "").lower().strip()
     if u in ("k", "thousand"):
         val *= 1_000.0
@@ -378,8 +399,8 @@ def _extract_grounded_parameters(corpus: Dict[str, Any]) -> Dict[str, Any]:
     # 6. Monetary figures paired with sentences & runner-up vs recommended context
     # Ignore per-litre fuel rates when scanning recurring/project spend
     money_regex = re.compile(
-        r"(?:[₹$€£]|inr|rs\.?)\s*([\d,]+(?:\.\d+)?)\s*(k|thousand|l|lac|lakh|lakhs|m|mn|million|cr|crore|crores)?\s*(?:/\s*(mo|month|yr|year|wk|week|day)|per\s+(month|year|week|day|annum))?"
-        r"|([\d,]+(?:\.\d+)?)\s*(k|lakhs?|lacs?|crores?|million)\s*(?:/\s*(mo|month|yr|year)|per\s+(month|year))?",
+        r"(?:[₹$€£]|inr|rs\.?)\s*(\d[\d,]*(?:\.\d+)?)\s*(k|thousand|l|lac|lakh|lakhs|m|mn|million|cr|crore|crores)?\s*(?:/\s*(mo|month|yr|year|wk|week|day)|per\s+(month|year|week|day|annum))?"
+        r"|(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?|lacs?|crores?|million)\s*(?:/\s*(mo|month|yr|year)|per\s+(month|year))?",
         re.IGNORECASE,
     )
 
@@ -412,7 +433,7 @@ def _extract_grounded_parameters(corpus: Dict[str, Any]) -> Dict[str, Any]:
                 continue
 
             val = _normalize_money_token(raw_num, unit, period)
-            if val < 0:
+            if val is None or val < 0:
                 continue
 
             if has_runner and not has_winner:
@@ -586,7 +607,7 @@ def _optional_live_enrichment(
         r"\b(bengaluru|bangalore|mumbai|delhi|hyderabad|pune|chennai|noida|gurgaon|kolkata|india)\b",
         low_text,
     )
-    loc_tag = city_match.group(1).title() if city_match else corpus["currency_code"]
+    loc_tag = city_match.group(1).title() if city_match else extracted["currency_code"]
 
     query_terms = [corpus["title"], corpus["winner_name"], corpus["runner_up_name"]]
     if archetype == "transport_commute_ev":
@@ -669,7 +690,7 @@ def _optional_live_enrichment(
         )
         prompt_user = (
             f"Decision: {corpus['title']}\n"
-            f"Domain: {corpus['domain']} | Archetype: {archetype} | Currency: {corpus['currency_symbol']} ({corpus['currency_code']})\n"
+            f"Domain: {corpus['domain']} | Archetype: {archetype} | Currency: {extracted['currency_symbol']} ({extracted['currency_code']})\n"
             f"Recommended Winner: {corpus['winner_name']}\n"
             f"Runner-Up / Baseline: {corpus['runner_up_name']}\n"
             f"Stage 1-2 Facts & Context:\n{corpus['user_text'][:2200]}\n"
@@ -722,7 +743,7 @@ def _safe_float(val: Any, low: float, high: float) -> Optional[float]:
         if val is None or isinstance(val, bool):
             return None
         f = float(val)
-        if low <= f <= high:
+        if math.isfinite(f) and low <= f <= high:
             return f
     except (TypeError, ValueError):
         pass
@@ -1339,7 +1360,7 @@ def get_or_build_smart_ledger(
     corpus = _collect_decision_corpus(decision, db)
     cache_sig = _build_cache_signature(corpus)
 
-    rec = dict(decision.recommendation or {})
+    rec = dict(decision.recommendation) if isinstance(decision.recommendation, dict) else {}
     existing_ledger = rec.get("live_ledger")
     if (
         not force_refresh
@@ -1375,7 +1396,8 @@ def get_or_build_smart_ledger(
         "stage3_score": corpus["winner_score"],
     }
 
-    shield = corpus.get("blunder_shield") or {}
+    raw_shield = corpus.get("blunder_shield")
+    shield = raw_shield if isinstance(raw_shield, dict) else {}
     guardrail_meta = {
         "capital_at_risk": str(shield.get("capital_at_risk") or ""),
     }
