@@ -2009,7 +2009,8 @@ class MeetBotRunner:
                                 self._update_status("completed", "Google Meet call ended.")
                                 break
                             if (
-                                meet_code
+                                not is_teams
+                                and meet_code
                                 and (was_in_call or joined_clicked)
                                 and "accounts.google.com" not in (page.url or "").lower()
                                 and loop_ticks > 3
