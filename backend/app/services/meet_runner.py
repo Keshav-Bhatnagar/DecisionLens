@@ -915,31 +915,37 @@ WEBRTC_AUDIO_HOOK_JS = """
                 if (!input || input.length === 0) return;
                 pcmAcc.push(new Float32Array(input));
                 pcmCount += input.length;
-                if (pcmCount >= inRate * 3) {
-                  const totalOut = Math.floor(pcmCount / step);
-                  const outI16 = new Int16Array(totalOut);
-                  let flat = new Float32Array(pcmCount);
-                  let off = 0;
-                  for (const arr of pcmAcc) {
-                    flat.set(arr, off);
-                    off += arr.length;
-                  }
+                if pcmCount >= inRate:
+                  const chunksToFlush = pcmAcc;
+                  const totalIn = pcmCount;
                   pcmAcc = [];
                   pcmCount = 0;
-                  let sumSq = 0;
-                  for (let i = 0; i < totalOut; i++) {
-                    const s = Math.max(-1, Math.min(1, flat[Math.floor(i * step)] || 0));
-                    sumSq += s * s;
-                    outI16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-                  }
-                  const rms = Math.sqrt(sumSq / Math.max(1, totalOut));
-                  window.__dlDiag.framesRead += 1;
-                  window.__dlDiag.pcmChunks += 1;
-                  if (rms > window.__dlDiag.lastRms) window.__dlDiag.lastRms = rms;
-                  if (rms >= 0.0005 && typeof window.__dl_onPcmChunk === 'function') {
-                    const u8 = new Uint8Array(outI16.buffer);
-                    window.__dl_onPcmChunk(uint8ToB64(u8), detectActiveMeetSpeaker());
-                  }
+                  setTimeout(() => {
+                    try {
+                      const totalOut = Math.floor(totalIn / step);
+                      const outI16 = new Int16Array(totalOut);
+                      const flat = new Float32Array(totalIn);
+                      let off = 0;
+                      for (const arr of chunksToFlush) {
+                        flat.set(arr, off);
+                        off += arr.length;
+                      }
+                      let sumSq = 0;
+                      for (let i = 0; i < totalOut; i++) {
+                        const s = Math.max(-1, Math.min(1, flat[Math.floor(i * step)] || 0));
+                        sumSq += s * s;
+                        outI16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+                      }
+                      const rms = Math.sqrt(sumSq / Math.max(1, totalOut));
+                      window.__dlDiag.framesRead += 1;
+                      window.__dlDiag.pcmChunks += 1;
+                      if (rms > window.__dlDiag.lastRms) window.__dlDiag.lastRms = rms;
+                      if (rms >= 0.0005 && typeof window.__dl_onPcmChunk === 'function') {
+                        const u8 = new Uint8Array(outI16.buffer);
+                        window.__dl_onPcmChunk(uint8ToB64(u8), detectActiveMeetSpeaker());
+                      }
+                    } catch (_) {}
+                  }, 0);
                 }
               } catch (_) {}
             };
