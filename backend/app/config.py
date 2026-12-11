@@ -94,6 +94,13 @@ class Settings(BaseSettings):
     # Optional Speech-to-Text Keys
     google_speech_api_key: str = ""
 
+    # Headless Google Meet Bot Configuration
+    meet_bot_headless: bool = False
+    meet_bot_cookies_b64: str = ""
+    meet_bot_email: str = ""
+    meet_bot_password: str = ""
+    meet_bot_totp_secret: str = ""
+
     # OAuth Identity Providers (Google, GitHub, Microsoft)
     google_client_id: str = ""
     google_client_secret: str = ""

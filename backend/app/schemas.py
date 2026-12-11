@@ -1389,6 +1389,7 @@ class GoogleMeetJoinRequest(BaseModel):
     recording_enabled: Optional[bool] = Field(True, description="Enable recording / audio capture")
     distraction_filtering: Optional[bool] = Field(True, description="Filter tangents and chit-chat")
     force_new: Optional[bool] = Field(False, description="Close any prior active session and start a fresh meeting session")
+    skip_browser: Optional[bool] = Field(False, description="Skip launching Playwright browser (e.g., when streaming browser Tab Audio directly)")
 
 
 class GoogleMeetSpeechStreamRequest(BaseModel):

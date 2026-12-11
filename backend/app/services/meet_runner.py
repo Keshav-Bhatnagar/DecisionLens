@@ -1,18 +1,471 @@
 import base64
+import contextlib
+import hashlib
+import hmac
+import json
 import logging
 import os
 import queue
+import struct
+import sys
 import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, List, Optional
+from urllib.parse import quote, urlparse
 
-from app.config import settings
+from app.config import Settings, settings
 from app.database import SessionLocal
 from app.models import GoogleMeetBotSession
 from app.services.audio import AzureStreamingTranscriber, get_ffmpeg_binary, transcribe_pcm_array
 from app.services.meeting_bot import ingest_speech_chunk
+
+STEALTH_INIT_JS = """
+(() => {
+  try {
+    Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+  } catch (_) {}
+})();
+"""
+
+
+def _build_headless_user_agent() -> str:
+    """Return a Chromium UA aligned with the runtime OS platform to avoid platform-mismatch bot blocks."""
+    if sys.platform.startswith("linux"):
+        return (
+            "Mozilla/5.0 (X11; Linux x86_64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/131.0.0.0 Safari/537.36"
+        )
+    if sys.platform == "darwin":
+        return (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/131.0.0.0 Safari/537.36"
+        )
+    return (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/131.0.0.0 Safari/537.36"
+    )
+
+
+def generate_totp_code(secret_b32: str, for_time: Optional[float] = None) -> str:
+    """Compute 6-digit RFC 6238 SHA-1 TOTP code using pure Python stdlib (no extra packages)."""
+    clean_secret = secret_b32.strip().replace(" ", "").replace("-", "").upper()
+    if not clean_secret:
+        raise ValueError("Empty TOTP secret")
+    pad_len = (-len(clean_secret)) % 8
+    key = base64.b32decode(clean_secret + ("=" * pad_len), casefold=True)
+    ts = int(for_time if for_time is not None else time.time())
+    counter = ts // 30
+    msg = struct.pack(">Q", counter)
+    digest = hmac.new(key, msg, hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    code_int = (struct.unpack(">I", digest[offset : offset + 4])[0] & 0x7FFFFFFF) % 1_000_000
+    return f"{code_int:06d}"
+
+
+def _load_meet_bot_credentials() -> tuple[str, str, str]:
+    """
+    Read dedicated throwaway Bot Gmail credentials from os.environ, cached settings,
+    or a fresh Settings() pass over backend/.env (so edits without server restart still apply).
+    """
+    email = (
+        os.environ.get("MEET_BOT_EMAIL", "").strip()
+        or (getattr(settings, "meet_bot_email", "") or "").strip()
+    )
+    password = (
+        os.environ.get("MEET_BOT_PASSWORD", "").strip()
+        or (getattr(settings, "meet_bot_password", "") or "").strip()
+    )
+    totp_secret = (
+        os.environ.get("MEET_BOT_TOTP_SECRET", "").strip()
+        or (getattr(settings, "meet_bot_totp_secret", "") or "").strip()
+    )
+    if not email or not password:
+        try:
+            fresh = Settings()
+            email = email or (getattr(fresh, "meet_bot_email", "") or "").strip()
+            password = password or (getattr(fresh, "meet_bot_password", "") or "").strip()
+            totp_secret = totp_secret or (getattr(fresh, "meet_bot_totp_secret", "") or "").strip()
+        except Exception:
+            pass
+    return email, password, totp_secret
+
+
+def _normalize_playwright_cookies(raw_cookies: list, drop_expired: bool = True) -> List[dict]:
+    """Normalize Chrome/Playwright cookie objects and discard stale/expired cookies."""
+    same_site_map = {
+        "strict": "Strict",
+        "lax": "Lax",
+        "none": "None",
+        "no_restriction": "None",
+    }
+    now_ts = time.time()
+    cleaned: List[dict] = []
+    for c in raw_cookies:
+        if not isinstance(c, dict) or not c.get("name") or c.get("value") is None:
+            continue
+        domain = str(c.get("domain") or "").strip()
+        if not domain:
+            continue
+        expires = c.get("expires") if "expires" in c else c.get("expirationDate")
+        if drop_expired and isinstance(expires, (int, float)) and 0 < expires < (now_ts - 30):
+            continue
+        item: dict = {
+            "name": str(c["name"]),
+            "value": str(c["value"]),
+            "domain": domain,
+            "path": str(c.get("path") or "/"),
+            "httpOnly": bool(c.get("httpOnly", False)),
+            "secure": bool(c.get("secure", False)),
+        }
+        if isinstance(expires, (int, float)) and expires > 0:
+            item["expires"] = float(expires)
+        raw_ss = str(c.get("sameSite") or "").strip().lower()
+        if raw_ss in same_site_map:
+            item["sameSite"] = same_site_map[raw_ss]
+        cleaned.append(item)
+    return cleaned
+
+
+def _load_meet_bot_cookies() -> List[dict]:
+    """
+    Resolve active (non-expired) Google/Meet session cookies from:
+    1. MEET_BOT_COOKIES_B64 environment variable
+    2. Pydantic settings.meet_bot_cookies_b64 (.env)
+    3. Local storage/meet_bot_cookies_b64.txt file if present
+
+    Returns [] if no active auth session cookie remains so expired cookies do not poison guest mode.
+    """
+    raw_b64 = (
+        os.environ.get("MEET_BOT_COOKIES_B64", "").strip()
+        or (getattr(settings, "meet_bot_cookies_b64", "") or "").strip()
+    )
+    if not raw_b64:
+        cookie_file = settings.storage_path / "meet_bot_cookies_b64.txt"
+        if cookie_file.exists():
+            try:
+                raw_b64 = cookie_file.read_text(encoding="utf-8").strip()
+            except Exception as exc:
+                logger.warning("Could not read meet_bot_cookies_b64.txt: %s", exc)
+                raw_b64 = ""
+
+    if not raw_b64:
+        return []
+
+    try:
+        decoded = base64.b64decode(raw_b64).decode("utf-8")
+        parsed = json.loads(decoded)
+        if isinstance(parsed, list):
+            valid = _normalize_playwright_cookies(parsed, drop_expired=True)
+            auth_names = {"SID", "__Secure-1PSID", "__Secure-3PSID", "SAPISID", "__Secure-1PSIDTS"}
+            if any(c.get("name") in auth_names for c in valid):
+                return valid
+            logger.info("Meet cookies exist (%d items) but contain no active Google auth session cookie.", len(valid))
+    except Exception as exc:
+        logger.warning("Failed to decode/parse MEET_BOT_COOKIES_B64: %s", exc)
+    return []
+
+
+def _format_prejoin_failure_note(
+    headless: bool,
+    cookies_count: int,
+    page_url: str,
+    guest_blocked: bool,
+    has_credentials: bool = False,
+    auth_detail: str = "",
+) -> str:
+    """Return an honest, actionable status note tailored to local vs cloud-headless execution."""
+    if not headless:
+        if auth_detail:
+            return auth_detail
+        if guest_blocked:
+            return (
+                "Guest access blocked by Meet — sign in with a Bot/Domain Google account in the opened "
+                "window (or set Meet Host Controls to Open)."
+            )
+        return "Please sign in once in the opened browser window if Google requires login."
+
+    if auth_detail:
+        return f"{auth_detail} Click 'Share Meet Tab Audio' below to stream participants live."
+
+    on_google_login = "accounts.google.com" in (page_url or "").lower()
+    if cookies_count == 0 and not has_credentials:
+        if guest_blocked or on_google_login:
+            return (
+                "Meet requires sign-in on cloud server (no MEET_BOT_COOKIES_B64 or MEET_BOT_EMAIL configured). "
+                "Click 'Share Meet Tab Audio' below for instant 1-click capture, or set Meet Host Controls to Open."
+            )
+        return (
+            "Cloud bot could not enter Google Meet pre-join without credentials or open guest access. "
+            "Click 'Share Meet Tab Audio' below to stream participants live."
+        )
+
+    if guest_blocked or on_google_login:
+        return (
+            f"Loaded {cookies_count} cookies from MEET_BOT_COOKIES_B64, but Google requested sign-in/verification "
+            "on this server IP. Click 'Share Meet Tab Audio' below to capture participants immediately."
+        )
+    return (
+        "Bot could not find 'Ask to join' / 'Join now' in headless Meet — click 'Share Meet Tab Audio' "
+        "below to transcribe call audio live."
+    )
+
+
+def _attempt_google_account_signin(
+    page,
+    email: str,
+    password: str,
+    totp_secret: str = "",
+    continue_url: str = "",
+) -> tuple[bool, str]:
+    """
+    Attempt automated sign-in into accounts.google.com using dedicated Bot Gmail env credentials.
+    Handles Google Account Chooser, direct ServiceLogin fallback, and stops cleanly on CAPTCHA/2FA challenges.
+    Returns (signed_in_ok, failure_detail).
+    """
+    if not email or not password:
+        return False, ""
+
+    try:
+        if "accounts.google.com" not in (page.url or "").lower():
+            sign_in_link = page.locator(
+                "a:has-text('Sign in'), button:has-text('Sign in'), [role='button']:has-text('Sign in')"
+            ).first
+            if sign_in_link.count() > 0 and sign_in_link.is_visible():
+                sign_in_link.click()
+                page.wait_for_timeout(2000)
+
+        if "accounts.google.com" not in (page.url or "").lower() and continue_url:
+            login_url = f"https://accounts.google.com/ServiceLogin?continue={quote(continue_url, safe='')}"
+            page.goto(login_url, wait_until="domcontentloaded", timeout=20000)
+            page.wait_for_timeout(1500)
+
+        if "accounts.google.com" not in (page.url or "").lower():
+            return False, ""
+
+        # Step 0: Handle Google Account Chooser if prior sessions are listed
+        email_input = page.locator("input[type='email'], #identifierId").first
+        if email_input.count() == 0 or not email_input.is_visible():
+            listed_acct = page.locator(f"[data-identifier='{email}']").first
+            if listed_acct.count() > 0 and listed_acct.is_visible():
+                listed_acct.click()
+                page.wait_for_timeout(1200)
+            else:
+                use_another = page.locator("text=/Use another account|Add another account/i").first
+                if use_another.count() > 0 and use_another.is_visible():
+                    use_another.click()
+                    page.wait_for_timeout(1200)
+
+        # Step 1: Email entry (when email input is visible; skip directly to password if account tile selected)
+        pwd_input = page.locator("input[type='password'], input[name='Passwd']").first
+        if pwd_input.count() == 0 or not pwd_input.is_visible():
+            email_input.wait_for(state="visible", timeout=8000)
+            email_input.fill(email)
+            next_btn = page.locator("#identifierNext button, #identifierNext, button:has-text('Next')").first
+            next_btn.click()
+
+        # Step 2: Wait for password prompt or security/CAPTCHA gate
+        challenge_loc = page.locator(
+            "text=/browser or app may not be secure|Type the text you hear|Verify it's you|CAPTCHA/i"
+        ).first
+
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            if pwd_input.count() > 0 and pwd_input.is_visible():
+                break
+            if challenge_loc.count() > 0 and challenge_loc.is_visible():
+                return False, "Google anti-bot/security challenge blocked login."
+            time.sleep(0.5)
+
+        if pwd_input.count() == 0 or not pwd_input.is_visible():
+            return False, "Google did not display password field (security verification or unknown email)."
+
+        pwd_input.fill(password)
+        pwd_next = page.locator("#passwordNext button, #passwordNext, button:has-text('Next')").first
+        pwd_next.click()
+
+        # Step 3: Monitor for redirect back to meet.google.com, TOTP, onboarding prompts, or security challenges
+        challenge_post_loc = page.locator(
+            "text=/browser or app may not be secure|Type the text you hear|Verify it's you|CAPTCHA|Confirm you're not a robot/i"
+        ).first
+        onboarding_dismiss_labels = (
+            "Not now",
+            "No thanks",
+            "Skip",
+            "I agree",
+            "Done",
+            "Confirm",
+        )
+        totp_submitted = False
+        auth_deadline = time.monotonic() + 25.0
+        while time.monotonic() < auth_deadline:
+            cur_url = (page.url or "").lower()
+            if "meet.google.com" in cur_url and "accounts.google.com" not in cur_url:
+                return True, ""
+
+            if challenge_post_loc.count() > 0 and challenge_post_loc.is_visible():
+                return False, "Google security/CAPTCHA verification paused automatic login — complete once in browser or use Share Meet Tab Audio."
+
+            bad_pwd = page.locator("text=/Wrong password|Couldn't sign you in|Couldn't find your Google Account/i").first
+            if bad_pwd.count() > 0 and bad_pwd.is_visible():
+                return False, "Dedicated bot Gmail email/password was rejected by Google."
+
+            totp_input = page.locator("input[name='totpPin'], #totpPin").first
+            if not totp_submitted and totp_input.count() > 0 and totp_input.is_visible():
+                if not totp_secret:
+                    return False, "Google requested Authenticator 6-digit code (set MEET_BOT_TOTP_SECRET)."
+                totp_input.fill(generate_totp_code(totp_secret))
+                totp_next = page.locator("#totpNext button, #totpNext, button:has-text('Next')").first
+                if totp_next.count() > 0:
+                    totp_next.click()
+                    totp_submitted = True
+                    time.sleep(1.5)
+                    continue
+
+            phone_challenge = page.locator(
+                "text=/Check your|Tap Yes on your phone|2-Step Verification|Get a verification code|Confirm it's you/i"
+            ).first
+            if phone_challenge.count() > 0 and phone_challenge.is_visible():
+                if totp_secret and page.locator("button:has-text('Try another way')").count() > 0 and not totp_submitted:
+                    try:
+                        page.locator("button:has-text('Try another way')").first.click()
+                        time.sleep(1.0)
+                        auth_app_opt = page.locator("text=/Authenticator|verification code/i").first
+                        if auth_app_opt.count() > 0 and auth_app_opt.is_visible():
+                            auth_app_opt.click()
+                            time.sleep(1.0)
+                            continue
+                    except Exception:
+                        pass
+                return False, "Google requested phone/2FA verification — approve once in browser or set MEET_BOT_TOTP_SECRET."
+
+            # Dismiss benign post-password prompts on new accounts (Passkey / "Not now" / Recovery "Skip" / "Done")
+            dismissed_onboarding = False
+            for lbl in onboarding_dismiss_labels:
+                btn = page.locator(
+                    f"button:has-text('{lbl}'), [role='button']:has-text('{lbl}')"
+                ).first
+                try:
+                    if btn.count() > 0 and btn.is_visible():
+                        btn.click()
+                        dismissed_onboarding = True
+                        time.sleep(1.0)
+                        break
+                except Exception:
+                    pass
+            if dismissed_onboarding:
+                continue
+
+            time.sleep(0.7)
+
+        if "meet.google.com" in (page.url or "").lower() and "accounts.google.com" not in (page.url or "").lower():
+            return True, ""
+
+        # Surface sanitized host + path + visible heading so user knows exact Google screen blocking redirect
+        parsed_u = urlparse(page.url or "")
+        safe_loc = f"{parsed_u.netloc}{parsed_u.path}"[:90] if parsed_u.netloc else "unknown"
+        heading_txt = ""
+        try:
+            h1 = page.locator("h1").first
+            if h1.count() > 0 and h1.is_visible():
+                heading_txt = (h1.inner_text() or "").strip()[:60]
+        except Exception:
+            pass
+        detail_suffix = f" ({safe_loc}{f' · {heading_txt}' if heading_txt else ''})"
+        return False, f"Google sign-in paused before redirect{detail_suffix} — complete prompt in opened browser window if local, or use Share Meet Tab Audio."
+    except Exception as exc:
+        logger.warning("Automated Google bot sign-in did not complete: %s", exc)
+        return False, "Google sign-in could not complete automatically."
+
+
+def _click_meet_prejoin_prompts(page, bot_name: str, timeout_sec: float = 15.0) -> tuple[bool, bool, str]:
+    """
+    Poll Meet pre-join screen for up to timeout_sec to clear cookie/media banners,
+    fill guest bot name, and click Join/Ask to join on both button and role=button elements.
+    Returns (joined_clicked, guest_blocked, last_join_label).
+    """
+    deadline = time.monotonic() + timeout_sec
+    dismiss_labels = (
+        "Accept all",
+        "Reject all",
+        "I agree",
+        "Continue without microphone and camera",
+        "Continue without microphone",
+        "Got it",
+        "Dismiss",
+    )
+    join_labels = ("Ask to join", "Join now", "Switch here", "Ready to join", "Join")
+
+    while time.monotonic() < deadline:
+        # 1. Clear cookie consent or mic/camera prompts first
+        for label in dismiss_labels:
+            loc = page.locator(f"button:has-text('{label}'), [role='button']:has-text('{label}')").first
+            try:
+                if loc.count() > 0 and loc.is_visible():
+                    loc.click()
+                    time.sleep(0.5)
+            except Exception:
+                pass
+
+        # 2. Mute mic & camera before joining
+        for media_label in ("Turn off microphone", "Turn off camera"):
+            media_btn = page.locator(f"[aria-label*='{media_label}' i]").first
+            try:
+                if media_btn.count() > 0 and media_btn.is_visible():
+                    media_btn.click()
+                    time.sleep(0.3)
+            except Exception:
+                pass
+
+        # 3. Fill guest display name if prompted
+        name_input = page.locator("input[aria-label*='Your name' i], input[placeholder*='name' i]").first
+        try:
+            if name_input.count() > 0 and name_input.is_visible():
+                name_input.fill(bot_name)
+                time.sleep(0.3)
+        except Exception:
+            pass
+
+        # 4. Attempt click on Ask to join / Join now / Join
+        for join_label in join_labels:
+            join_btn = page.locator(
+                f"button:has-text('{join_label}'), [role='button']:has-text('{join_label}')"
+            ).first
+            try:
+                if join_btn.count() > 0 and join_btn.is_visible():
+                    join_btn.click()
+                    return True, False, join_label
+            except Exception:
+                pass
+
+        # Stop polling early if Google explicitly rejected guest join or redirected to Google Account Sign-In
+        cur_url = (page.url or "").lower()
+        if "accounts.google.com" in cur_url:
+            return False, True, ""
+
+        blocked_loc = page.locator(
+            "text=/You can't join|You cannot join|aren't allowed to join|You must sign in|Sign in to continue/i"
+        ).first
+        try:
+            if blocked_loc.count() > 0 and blocked_loc.is_visible():
+                return False, True, ""
+        except Exception:
+            pass
+
+        time.sleep(1.2)
+
+    sign_in_btn = page.locator("a:has-text('Sign in'), button:has-text('Sign in')").first
+    blocked = False
+    try:
+        blocked = sign_in_btn.count() > 0 and sign_in_btn.is_visible()
+    except Exception:
+        pass
+    return False, blocked, ""
+
 
 logger = logging.getLogger("decisionlens.meet_runner")
 
@@ -964,13 +1417,23 @@ class MeetBotRunner:
             self._update_status("failed", "Playwright not installed on backend.")
             return
 
-        profile_dir = settings.storage_path / "meet_bot_profile"
-        profile_dir.mkdir(parents=True, exist_ok=True)
+        loaded_cookies = _load_meet_bot_cookies()
+        bot_email, bot_password, bot_totp = _load_meet_bot_credentials()
+        has_credentials = bool(bot_email and bot_password)
+        use_guest_temp = self.headless and not loaded_cookies and not has_credentials
+
+        profile_ctx = (
+            tempfile.TemporaryDirectory(prefix="meet_bot_guest_")
+            if use_guest_temp
+            else contextlib.nullcontext(settings.storage_path / "meet_bot_profile")
+        )
 
         self._update_status("connecting", "Launching browser to join Google Meet...")
 
         try:
-            with sync_playwright() as p:
+            with profile_ctx as raw_profile_dir, sync_playwright() as p:
+                profile_dir = Path(raw_profile_dir)
+                profile_dir.mkdir(parents=True, exist_ok=True)
                 launch_args = [
                     "--use-fake-ui-for-media-stream",
                     "--use-fake-device-for-media-stream",
@@ -989,27 +1452,42 @@ class MeetBotRunner:
                 context_kwargs = {
                     "user_data_dir": str(profile_dir),
                     "headless": self.headless,
+                    "viewport": {"width": 1280, "height": 800},
+                    "locale": "en-US",
                     "args": launch_args,
                     "permissions": ["microphone", "camera"],
                 }
                 if self.headless:
-                    context_kwargs["user_agent"] = (
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                        "AppleWebKit/537.36 (KHTML, like Gecko) "
-                        "Chrome/131.0.0.0 Safari/537.36"
-                    )
-                context = p.chromium.launch_persistent_context(**context_kwargs)
-                cookies_b64 = os.environ.get("MEET_BOT_COOKIES_B64", "").strip()
-                if cookies_b64:
+                    context_kwargs["user_agent"] = _build_headless_user_agent()
+                    context_kwargs["channel"] = "chromium"
+                try:
+                    context = p.chromium.launch_persistent_context(**context_kwargs)
+                except Exception as channel_exc:
+                    if context_kwargs.pop("channel", None):
+                        logger.debug("Falling back from chromium channel: %s", channel_exc)
+                        context = p.chromium.launch_persistent_context(**context_kwargs)
+                    else:
+                        raise
+                if loaded_cookies:
                     try:
-                        import json
-
-                        raw_cookies = json.loads(base64.b64decode(cookies_b64).decode("utf-8"))
-                        if isinstance(raw_cookies, list) and raw_cookies:
-                            context.add_cookies(raw_cookies)
-                            logger.info("Loaded %d Meet bot cookies from MEET_BOT_COOKIES_B64", len(raw_cookies))
+                        context.add_cookies(loaded_cookies)
+                        logger.info("Loaded %d active Meet bot cookies into Playwright context", len(loaded_cookies))
                     except Exception as cookie_exc:
-                        logger.warning("Failed to load MEET_BOT_COOKIES_B64: %s", cookie_exc)
+                        logger.warning("Failed to load Meet bot cookies: %s", cookie_exc)
+                auth_marker_file = profile_dir / ".dl_auth_email"
+                if has_credentials and not use_guest_temp:
+                    recorded_email = ""
+                    try:
+                        if auth_marker_file.exists():
+                            recorded_email = auth_marker_file.read_text(encoding="utf-8").strip().lower()
+                    except OSError:
+                        pass
+                    if recorded_email != bot_email.lower():
+                        # Clear prior manually signed-in browser session so configured .env bot account signs in cleanly
+                        try:
+                            context.clear_cookies()
+                        except Exception as clr_exc:
+                            logger.debug("Could not clear old cookies: %s", clr_exc)
                 try:
                     page = context.pages[0] if context.pages else context.new_page()
                     page.on(
@@ -1018,6 +1496,7 @@ class MeetBotRunner:
                         if "[DecisionLens Bot]" in msg.text
                         else None,
                     )
+                    page.add_init_script(STEALTH_INIT_JS)
                     page.add_init_script(WEBRTC_AUDIO_HOOK_JS)
                     page.expose_function(
                         "__dl_onBotProgress",
@@ -1045,62 +1524,114 @@ class MeetBotRunner:
                             raise
                     try:
                         page.locator(
-                            "button:has-text('Ask to join'), button:has-text('Join now'), button:has-text('Continue without microphone and camera'), input[aria-label*='name' i]"
+                            "button:has-text('Ask to join'), button:has-text('Join now'), button:has-text('Continue without microphone and camera'), input[aria-label*='name' i], a:has-text('Sign in'), button:has-text('Sign in')"
                         ).first.wait_for(state="visible", timeout=20000)
                     except Exception:
                         time.sleep(3)
 
-                    # Dismiss "Continue without microphone and camera" if shown
-                    for label in ["Continue without microphone and camera", "Got it", "Dismiss"]:
-                        btn = page.locator(f"button:has-text('{label}')").first
-                        if btn.count() > 0 and btn.is_visible():
-                            btn.click()
-                            time.sleep(1)
-
-                    # Mute mic & camera before joining
-                    for media_label in ["Turn off microphone", "Turn off camera"]:
-                        media_btn = page.locator(f"[aria-label*='{media_label}' i]").first
-                        if media_btn.count() > 0 and media_btn.is_visible():
-                            media_btn.click()
-                            time.sleep(0.4)
-
-                    # Fill guest name if prompted
-                    name_input = page.locator("input[aria-label*='Your name' i], input[placeholder*='name' i]").first
-                    if name_input.count() > 0 and name_input.is_visible():
-                        name_input.fill(self.bot_name)
-                        time.sleep(0.5)
-
-                    # Click "Ask to join" or "Join now"
                     joined_clicked = False
-                    for join_label in ["Ask to join", "Join now", "Join"]:
-                        join_btn = page.locator(f"button:has-text('{join_label}')").first
-                        if join_btn.count() > 0 and join_btn.is_visible():
-                            join_btn.click()
-                            joined_clicked = True
+                    guest_blocked = False
+                    join_label = ""
+                    auth_detail = ""
+
+                    # When dedicated .env credentials are configured and browser is not yet authenticated
+                    # (Sign in button visible, guest name prompt visible, or redirected to accounts.google.com),
+                    # authenticate using .env credentials BEFORE joining as a guest.
+                    if has_credentials:
+                        needs_signin = "accounts.google.com" in (page.url or "").lower()
+                        if not needs_signin:
                             try:
-                                page.evaluate("window.__dlResumeAudio && window.__dlResumeAudio()")
+                                needs_signin = (
+                                    page.locator(
+                                        "a:has-text('Sign in'), button:has-text('Sign in'), [role='button']:has-text('Sign in'), input[aria-label*='Your name' i], input[placeholder*='name' i]"
+                                    ).first.is_visible()
+                                )
                             except Exception:
                                 pass
+                        if needs_signin:
                             self._update_status(
-                                "active",
-                                f"Clicked '{join_label}' — waiting for host admission or capturing audio.",
+                                "connecting",
+                                "Authenticating dedicated DecisionLens Bot Google account...",
                             )
-                            break
+                            signed_ok, auth_detail = _attempt_google_account_signin(
+                                page=page,
+                                email=bot_email,
+                                password=bot_password,
+                                totp_secret=bot_totp,
+                                continue_url=self.meet_url,
+                            )
+                            if signed_ok:
+                                try:
+                                    auth_marker_file.write_text(bot_email.lower(), encoding="utf-8")
+                                except OSError:
+                                    pass
+                                if self.meet_url.split("?")[0] not in (page.url or ""):
+                                    page.goto(self.meet_url, wait_until="domcontentloaded", timeout=20000)
+                                    time.sleep(2.0)
 
-                    if not joined_clicked:
-                        blocked_loc = page.locator(
-                            "text=/You can't join|You cannot join|aren't allowed to join|Sign in/i"
-                        ).first
-                        if blocked_loc.count() > 0 and blocked_loc.is_visible():
+                    if not auth_detail:
+                        joined_clicked, guest_blocked, join_label = _click_meet_prejoin_prompts(
+                            page=page,
+                            bot_name=self.bot_name,
+                            timeout_sec=15.0 if self.headless else 8.0,
+                        )
+                        if (
+                            not joined_clicked
+                            and has_credentials
+                            and (guest_blocked or "accounts.google.com" in (page.url or "").lower())
+                        ):
                             self._update_status(
                                 "connecting",
-                                "Guest access blocked by Meet — sign in with a Bot/Domain Google account in the opened window (or set Meet Host Controls to Open).",
+                                "Authenticating dedicated DecisionLens Bot Google account...",
                             )
-                        else:
-                            self._update_status(
-                                "connecting",
-                                "Please sign in once in the opened browser window if Google requires login.",
+                            signed_ok, auth_detail = _attempt_google_account_signin(
+                                page=page,
+                                email=bot_email,
+                                password=bot_password,
+                                totp_secret=bot_totp,
+                                continue_url=self.meet_url,
                             )
+                            if signed_ok:
+                                try:
+                                    auth_marker_file.write_text(bot_email.lower(), encoding="utf-8")
+                                except OSError:
+                                    pass
+                                if self.meet_url.split("?")[0] not in (page.url or ""):
+                                    page.goto(self.meet_url, wait_until="domcontentloaded", timeout=20000)
+                                    time.sleep(2.0)
+                                joined_clicked, guest_blocked, join_label = _click_meet_prejoin_prompts(
+                                    page=page,
+                                    bot_name=self.bot_name,
+                                    timeout_sec=12.0,
+                                )
+
+                    if joined_clicked:
+                        try:
+                            page.evaluate("window.__dlResumeAudio && window.__dlResumeAudio()")
+                        except Exception:
+                            pass
+                        self._update_status(
+                            "active",
+                            f"Clicked '{join_label}' — waiting for host admission or capturing audio.",
+                        )
+                    else:
+                        note_msg = _format_prejoin_failure_note(
+                            headless=self.headless,
+                            cookies_count=len(loaded_cookies),
+                            page_url=page.url or "",
+                            guest_blocked=guest_blocked,
+                            has_credentials=has_credentials,
+                            auth_detail=auth_detail,
+                        )
+                        logger.warning(
+                            "Meet pre-join failed (session=%s headless=%s cookies=%d url=%s blocked=%s)",
+                            self.session_id,
+                            self.headless,
+                            len(loaded_cookies),
+                            page.url,
+                            guest_blocked,
+                        )
+                        self._update_status("connecting", note_msg)
 
                     # Start Windows WASAPI speaker loopback fallback thread alongside WebRTC capture
                     threading.Thread(
@@ -1161,6 +1692,30 @@ class MeetBotRunner:
                                     )
                             except Exception:
                                 pass
+                        # If user finished manual 2FA in visible browser on local, retry Meet join prompts once back on Meet
+                        if (
+                            not joined_clicked
+                            and not was_in_call
+                            and "meet.google.com" in (page.url or "").lower()
+                            and "accounts.google.com" not in (page.url or "").lower()
+                            and loop_ticks % 2 == 0
+                        ):
+                            j_ok, _, j_lbl = _click_meet_prejoin_prompts(
+                                page=page,
+                                bot_name=self.bot_name,
+                                timeout_sec=1.5,
+                            )
+                            if j_ok:
+                                joined_clicked = True
+                                if has_credentials:
+                                    try:
+                                        auth_marker_file.write_text(bot_email.lower(), encoding="utf-8")
+                                    except OSError:
+                                        pass
+                                self._update_status(
+                                    "active",
+                                    f"Clicked '{j_lbl}' — waiting for host admission or capturing audio.",
+                                )
                         # Detect if Google Meet call has ended or glitched in the browser DOM
                         try:
                             blocked_loc = page.locator("text=/You can't join|You cannot join|aren't allowed to join/i").first
@@ -1177,7 +1732,13 @@ class MeetBotRunner:
                                 logger.info("Google Meet ended in browser for session=%s", self.session_id)
                                 self._update_status("completed", "Google Meet call ended.")
                                 break
-                            if meet_code and loop_ticks > 3 and meet_code not in (page.url or ""):
+                            if (
+                                meet_code
+                                and (was_in_call or joined_clicked)
+                                and "accounts.google.com" not in (page.url or "").lower()
+                                and loop_ticks > 3
+                                and meet_code not in (page.url or "")
+                            ):
                                 logger.info("Google Meet redirected away from %s for session=%s", meet_code, self.session_id)
                                 self._update_status("completed", "Google Meet call ended (returned to home screen).")
                                 break
@@ -1282,7 +1843,10 @@ def start_meet_bot_background(
     with _RUNNER_LOCK:
         if session_id in _ACTIVE_RUNNERS:
             return
-        headless = os.environ.get("MEET_BOT_HEADLESS", "false").lower() == "true"
+        headless = (
+            os.environ.get("MEET_BOT_HEADLESS", "").lower() == "true"
+            or bool(getattr(settings, "meet_bot_headless", False))
+        )
         runner = MeetBotRunner(
             session_id=session_id,
             meet_url=meet_url,

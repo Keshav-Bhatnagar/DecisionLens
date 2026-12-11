@@ -1,9 +1,12 @@
 import logging
+import tempfile
+from pathlib import Path
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.auth import get_current_user, verify_decision_access
 from app.database import get_db
@@ -114,12 +117,20 @@ def join_google_meet(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
-    start_meet_bot_background(
-        session_id=session.id,
-        meet_url=session.meet_url,
-        bot_name=session.bot_name,
-        language=session.language,
-    )
+    if req.skip_browser:
+        meta = dict(session.metadata_json or {})
+        meta["runner_note"] = "Listening via Shared Meet Tab Audio — streaming live speech..."
+        session.metadata_json = meta
+        flag_modified(session, "metadata_json")
+        db.commit()
+        db.refresh(session)
+    else:
+        start_meet_bot_background(
+            session_id=session.id,
+            meet_url=session.meet_url,
+            bot_name=session.bot_name,
+            language=session.language,
+        )
 
     return _to_session_response(session, db)
 
@@ -207,6 +218,94 @@ def stream_speech(
         timestamp=req.timestamp,
     )
     return _to_session_response(updated_session, db)
+
+
+@router.post(
+    "/decisions/{decision_id}/bot/sessions/{session_id}/audio-chunk",
+    response_model=GoogleMeetBotSessionResponse,
+    summary="Transcribe an uploaded audio chunk (from shared Meet browser tab) into the bot session",
+)
+async def upload_bot_audio_chunk(
+    decision_id: int,
+    session_id: int,
+    file: UploadFile = File(..., description="PCM WAV or WebM audio clip from browser tab capture"),
+    speaker: str = Form("Meet Tab Audio"),
+    force_mock: bool = Query(False, description="Deterministic mock transcript for testing"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.audio import get_audio_extension, transcribe_audio_file
+
+    decision = db.get(Decision, decision_id)
+    if not decision:
+        raise HTTPException(status_code=404, detail="Decision not found")
+    verify_decision_access(db, decision, current_user)
+
+    session = db.get(GoogleMeetBotSession, session_id)
+    if not session or session.decision_id != decision_id:
+        raise HTTPException(status_code=404, detail="Bot session not found")
+
+    if session.status == "completed":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This Meet session has already ended.",
+        )
+
+    raw_bytes = await file.read()
+    if len(raw_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Audio chunk exceeds 10 MB limit.",
+        )
+    if len(raw_bytes) < 128:
+        return _to_session_response(session, db)
+
+    ext = get_audio_extension(file.filename or "chunk.wav") or ".wav"
+    if ext not in (".wav", ".webm", ".ogg", ".mp3", ".m4a"):
+        ext = ".wav"
+
+    tmp_path: Optional[Path] = None
+    transcript_text = ""
+    try:
+        with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
+            tmp.write(raw_bytes)
+            tmp_path = Path(tmp.name)
+
+        transcript_text = transcribe_audio_file(
+            audio_path=tmp_path,
+            language=session.language if session.language in ("en", "hi") else "en",
+            force_mock=force_mock,
+        )
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    # If the user switched to Shared Tab Audio after headless browser was blocked, reactivate cleanly
+    if session.status == "failed":
+        session.status = "active"
+
+    meta = dict(session.metadata_json or {})
+    meta["runner_note"] = "Capturing live Meet tab audio..."
+    if transcript_text and transcript_text.strip():
+        meta["audio_chunks_received"] = int(meta.get("audio_chunks_received") or 0) + 1
+    session.metadata_json = meta
+    flag_modified(session, "metadata_json")
+    db.commit()
+
+    if transcript_text and transcript_text.strip():
+        session = ingest_speech_chunk(
+            db=db,
+            session=session,
+            text=transcript_text.strip(),
+            speaker=speaker.strip() or "Meet Tab Audio",
+        )
+    else:
+        db.refresh(session)
+
+    return _to_session_response(session, db)
 
 
 @router.post(

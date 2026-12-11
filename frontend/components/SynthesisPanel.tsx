@@ -20,6 +20,7 @@ import {
   LiveCostReceiptResponse,
   askDecisionQuestion,
 } from "@/lib/api";
+import { recomputeSmartLedger } from "@/lib/ledgerMath";
 import {
   AlertTriangle,
   ExternalLink,
@@ -417,10 +418,10 @@ export default function SynthesisPanel({
   const [calValues, setCalValues] = useState<Record<string, number>>({});
   const autoFetchedLedgerRef = useRef<number | null>(null);
 
-  const handleFetchLiveReceipt = async () => {
+  const handleFetchLiveReceipt = async (forceRefresh = false) => {
     setLoadingLiveReceipt(true);
     try {
-      const data = await fetchLiveCostReceipt(decisionId);
+      const data = await fetchLiveCostReceipt(decisionId, forceRefresh);
       setLiveReceipt(data);
       const initialVals: Record<string, number> = {};
       (data.calibrator_controls || []).forEach((ctrl) => {
@@ -435,6 +436,12 @@ export default function SynthesisPanel({
   };
 
   useEffect(() => {
+    setLiveReceipt(null);
+    setCalValues({});
+    autoFetchedLedgerRef.current = null;
+  }, [decisionId]);
+
+  useEffect(() => {
     if (
       synthesis &&
       !viewingSnapshot &&
@@ -443,10 +450,33 @@ export default function SynthesisPanel({
       autoFetchedLedgerRef.current !== decisionId
     ) {
       autoFetchedLedgerRef.current = decisionId;
-      handleFetchLiveReceipt();
+      handleFetchLiveReceipt(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [decisionId, synthesis, viewingSnapshot]);
+
+  const activeLedgerView = useMemo(() => {
+    if (!liveReceipt) return null;
+    return recomputeSmartLedger(liveReceipt, calValues);
+  }, [liveReceipt, calValues]);
+
+  const isLedgerCalibrated = useMemo(() => {
+    if (!liveReceipt?.calibrator_controls) return false;
+    return liveReceipt.calibrator_controls.some(
+      (ctrl) =>
+        typeof calValues[ctrl.key] === "number" &&
+        Math.abs(calValues[ctrl.key] - ctrl.value) > 1e-6
+    );
+  }, [liveReceipt, calValues]);
+
+  const handleResetLedgerCalibrator = () => {
+    if (!liveReceipt?.calibrator_controls) return;
+    const resetVals: Record<string, number> = {};
+    liveReceipt.calibrator_controls.forEach((ctrl) => {
+      resetVals[ctrl.key] = ctrl.value;
+    });
+    setCalValues(resetVals);
+  };
 
   async function handleSaveRoadmap() {
     if (!activeRoadmap || viewingSnapshot) return;
@@ -1301,12 +1331,31 @@ jobs:
                   <div className="border-b border-dashed border-[#cfc7b2] dark:border-[#38332C] pb-3 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-bold uppercase tracking-widest text-[#7a4e10] dark:text-[#D4AA50] truncate">
-                        {liveReceipt?.ledger_title || "CROSS-STAGE DECISION LEDGER"}
+                        {liveReceipt?.ledger_title || "SMART DECISION SAVINGS LEDGER"}
                       </span>
                       <span className="text-[11px] px-2 py-0.5 rounded-md bg-[#EDE7D6] dark:bg-[#2A2622] border border-[#cfc7b2] dark:border-[#38332C] text-[#4f4b40] dark:text-[#A89F91] shrink-0">
                         {liveReceipt?.as_of_date || new Date().toISOString().split("T")[0]}
                       </span>
                     </div>
+
+                    {/* Crisp "If You Choose Winner" Value Framing */}
+                    {liveReceipt && (
+                      <div className="px-2.5 py-1.5 rounded bg-[#E6DFCE]/80 dark:bg-[#191613] border border-[#cfc7b2]/70 dark:border-[#38332C] space-y-1">
+                        <div className="text-[11px] font-semibold text-[#1d1d1b] dark:text-[#F0EAE1]">
+                          {liveReceipt.savings_headline || `If you choose ${liveReceipt.recommended_option}`}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-[#6e655a] dark:text-[#A89F91]">
+                          {liveReceipt.field_label && (
+                            <span className="text-[#7a4e10] dark:text-[#D4AA50] font-semibold">
+                              {liveReceipt.field_label}
+                            </span>
+                          )}
+                          {liveReceipt.market_benchmarks && liveReceipt.market_benchmarks.length > 0 && (
+                            <span>· {liveReceipt.market_benchmarks.join(" · ")}</span>
+                          )}
+                        </div>
+                      </div>
+                    )}
 
                     {/* Stage 1 -> Stage 2 -> Stage 3 Connection Strip */}
                     {liveReceipt?.stage_connection && (
@@ -1331,7 +1380,7 @@ jobs:
                       </span>
                       <button
                         type="button"
-                        onClick={handleFetchLiveReceipt}
+                        onClick={() => handleFetchLiveReceipt(true)}
                         disabled={loadingLiveReceipt}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#1d1d1b] hover:bg-[#33302b] dark:bg-[#D4AA50] dark:text-[#181614] text-[#F4F0E6] font-semibold text-[11px] transition-colors cursor-pointer disabled:opacity-50 shrink-0"
                       >
@@ -1341,80 +1390,133 @@ jobs:
                     </div>
                   </div>
 
-                  {/* Adaptable Itemized Rows (Decision-Specific, Connected to Stages 1-3) */}
+                  {/* Adaptable Itemized Smart Savings Proof Rows (Decision-Specific, Connected to Stages 1-3) */}
                   <div className="space-y-2.5 text-xs">
-                    {liveReceipt && liveReceipt.items.length > 0 ? (
+                    {activeLedgerView && activeLedgerView.items.length > 0 ? (
                       <>
                         <div className="grid grid-cols-12 text-[10px] font-bold uppercase tracking-wider text-[#97907e] border-b border-[#cfc7b2]/60 dark:border-[#38332C] pb-1">
-                          <span className="col-span-6">Factor / Option</span>
+                          <span className="col-span-6">Savings Pillar / Proof</span>
                           <span className="col-span-2 text-center">Stage</span>
-                          <span className="col-span-4 text-right">Grounded Value</span>
+                          <span className="col-span-4 text-right">Net Impact</span>
                         </div>
-                        {liveReceipt.items.map((item, idx) => (
-                          <motion.div
-                            key={idx}
-                            initial={{ opacity: 0, x: -6 }}
-                            animate={{ opacity: 1, x: 0 }}
-                            transition={{ delay: idx * 0.05 }}
-                            className="grid grid-cols-12 items-start gap-1.5 py-1.5 border-b border-dashed border-[#cfc7b2]/60 dark:border-[#38332C]/70"
-                          >
-                            <div className="col-span-6 min-w-0">
-                              <div className="font-bold text-[#1d1d1b] dark:text-[#F0EAE1] leading-snug">{item.item_name}</div>
-                              <div className="text-[10px] text-[#6e655a] dark:text-[#A89F91]">{item.category}</div>
-                            </div>
-                            <div className="col-span-2 text-center">
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#EDE7D6] dark:bg-[#2A2622] text-[#4f4b40] dark:text-[#A89F91]">
-                                {item.source_stage}
-                              </span>
-                            </div>
-                            <div
-                              className={`col-span-4 text-right font-bold leading-snug ${item.status === "gap_pending"
-                                ? "text-amber-700 dark:text-amber-400"
-                                : item.status === "verified"
-                                  ? "text-emerald-700 dark:text-emerald-400"
-                                  : "text-[#1d1d1b] dark:text-[#F0EAE1]"
-                                }`}
+                        {activeLedgerView.items.map((item, idx) => {
+                          const isApplicable = item.is_applicable !== false;
+                          return (
+                            <motion.div
+                              key={item.pillar_key || idx}
+                              initial={{ opacity: 0, x: -6 }}
+                              animate={{ opacity: 1, x: 0 }}
+                              transition={{ delay: idx * 0.04 }}
+                              className="py-1.5 border-b border-dashed border-[#cfc7b2]/60 dark:border-[#38332C]/70 space-y-1"
                             >
-                              {item.value_display}
-                            </div>
-                          </motion.div>
-                        ))}
+                              <div className="grid grid-cols-12 items-start gap-1.5">
+                                <div className="col-span-6 min-w-0">
+                                  <div className="font-bold text-[#1d1d1b] dark:text-[#F0EAE1] leading-snug">
+                                    {item.item_name}
+                                  </div>
+                                  <div className="text-[10px] text-[#6e655a] dark:text-[#A89F91] flex flex-wrap items-center gap-1.5">
+                                    <span>{item.category}</span>
+                                    {isApplicable && item.baseline_value && item.recommended_value && (
+                                      <span className="text-[9px] px-1 py-0.2 rounded bg-[#E6DFCE] dark:bg-[#2B2620] text-[#5a5346] dark:text-[#BDB4A6]">
+                                        {item.baseline_value} → {item.recommended_value}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                                <div className="col-span-2 text-center">
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#EDE7D6] dark:bg-[#2A2622] text-[#4f4b40] dark:text-[#A89F91]">
+                                    {item.source_stage}
+                                  </span>
+                                </div>
+                                <div
+                                  className={`col-span-4 text-right font-bold leading-snug tabular-nums ${
+                                    !isApplicable
+                                      ? "text-[#857d6e] dark:text-[#8E867B] font-normal text-[11px]"
+                                      : item.status === "gap_pending"
+                                        ? "text-amber-700 dark:text-amber-400"
+                                        : item.status === "verified"
+                                          ? "text-emerald-700 dark:text-emerald-400"
+                                          : "text-[#1d1d1b] dark:text-[#F0EAE1]"
+                                  }`}
+                                >
+                                  {item.value_display}
+                                </div>
+                              </div>
+                              {item.proof_formula && (
+                                <div className="text-[10px] text-[#6e655a] dark:text-[#9D9589] leading-snug pl-0.5 tabular-nums">
+                                  Proof: {item.proof_formula}
+                                </div>
+                              )}
+                            </motion.div>
+                          );
+                        })}
                       </>
                     ) : (
                       <div className="py-2.5 px-3 rounded-none bg-[#E5DEC9]/75 dark:bg-[#181614] border border-dashed border-[#cfc7b2] dark:border-[#38332C] text-[11px] text-[#4f4b40] dark:text-[#A89F91] leading-relaxed">
                         {loadingLiveReceipt
-                          ? "Fetching live market rates, setup cost, projected savings & supportability..."
-                          : <>Click <strong>Build Smart Ledger</strong> above to fetch market pricing and readiness for <strong>{displaySynthesis.domain}</strong>.</>}
+                          ? "Computing verified money, time, distance, fuel & CO₂e savings from Stage 1–3..."
+                          : <>Click <strong>Build Smart Ledger</strong> above to compute verified savings proof for <strong>{displaySynthesis.domain}</strong>.</>}
                       </div>
                     )}
 
-                    {/* Dynamic Summary Row */}
-                    {liveReceipt && (
+                    {/* Dynamic Live-Recalculated Summary Row */}
+                    {activeLedgerView && (
                       <div className="pt-2 border-t-2 border-dashed border-[#7a4e10]/40 dark:border-[#D4AA50]/40 flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-bold uppercase tracking-wider text-[#1d1d1b] dark:text-[#F0EAE1]">
-                          {liveReceipt.summary_label}
-                        </span>
-                        <span className="font-newsreader text-lg font-bold text-emerald-700 dark:text-emerald-400 text-right">
-                          {liveReceipt.summary_value}
+                        <div className="flex flex-col">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-[#1d1d1b] dark:text-[#F0EAE1]">
+                            {activeLedgerView.summary_label}
+                          </span>
+                          {isLedgerCalibrated && (
+                            <span className="text-[9px] uppercase tracking-wider text-[#7a4e10] dark:text-[#D4AA50]">
+                              Live What-If Simulation
+                            </span>
+                          )}
+                        </div>
+                        <span className="font-newsreader text-lg font-bold text-emerald-700 dark:text-emerald-400 text-right tabular-nums">
+                          {activeLedgerView.summary_value}
                         </span>
                       </div>
                     )}
                   </div>
 
-                  {/* AI-Generated Decision-Specific Interactive Calibrator */}
+                  {/* Interactive Live Savings Calibrator */}
                   {liveReceipt?.calibrator_controls && liveReceipt.calibrator_controls.length > 0 && (
                     <div className="pt-3 border-t border-[#cfc7b2] dark:border-[#38332C] space-y-2.5">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-[#7a4e10] dark:text-[#D4AA50] block">
-                        Decision-Specific Calibrator
-                      </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-[#7a4e10] dark:text-[#D4AA50]">
+                          Live Savings Calibrator
+                        </span>
+                        {isLedgerCalibrated && (
+                          <button
+                            type="button"
+                            onClick={handleResetLedgerCalibrator}
+                            className="text-[10px] underline text-[#6e655a] hover:text-[#1d1d1b] dark:text-[#A89F91] dark:hover:text-[#F0EAE1] cursor-pointer"
+                          >
+                            Reset defaults
+                          </button>
+                        )}
+                      </div>
                       <div className="space-y-2.5">
                         {liveReceipt.calibrator_controls.map((ctrl) => {
                           const currentVal = calValues[ctrl.key] ?? ctrl.value;
                           return (
                             <div key={ctrl.key} className="space-y-1 text-[11px]">
-                              <div className="flex items-center justify-between">
-                                <span className="text-[#4f4b40] dark:text-[#A89F91] font-semibold">{ctrl.label}</span>
-                                <span className="font-bold text-[#1d1d1b] dark:text-[#F0EAE1]">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[#4f4b40] dark:text-[#A89F91] font-semibold flex items-center gap-1.5">
+                                  <span>{ctrl.label}</span>
+                                  {ctrl.source_type && (
+                                    <span
+                                      className={`text-[9px] px-1 rounded uppercase tracking-wider ${
+                                        ctrl.source_type === "verified"
+                                          ? "bg-emerald-900/10 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300"
+                                          : "bg-[#E6DFCE] text-[#6e655a] dark:bg-[#2A2622] dark:text-[#A89F91]"
+                                      }`}
+                                    >
+                                      {ctrl.source_type === "verified" ? "Grounded" : "Adjustable"}
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="font-bold text-[#1d1d1b] dark:text-[#F0EAE1] tabular-nums shrink-0">
                                   {currentVal.toLocaleString()} {ctrl.unit}
                                 </span>
                               </div>

@@ -1846,7 +1846,8 @@ export async function joinGoogleMeetBot(
   meetUrl: string,
   botName: string = "DecisionLens Bot",
   language: string = "en",
-  forceNew: boolean = true
+  forceNew: boolean = true,
+  skipBrowser: boolean = false
 ): Promise<GoogleMeetBotSession> {
   return fetchApi<GoogleMeetBotSession>(`/api/decisions/${decisionId}/bot/join-meet`, {
     method: "POST",
@@ -1855,6 +1856,7 @@ export async function joinGoogleMeetBot(
       bot_name: botName,
       language: language,
       force_new: forceNew,
+      skip_browser: skipBrowser,
     }),
   });
 }
@@ -1881,6 +1883,43 @@ export async function sendBotSpeechStream(
     method: "POST",
     body: JSON.stringify({ text, speaker, timestamp }),
   });
+}
+
+/** Upload an audio chunk (WAV/WebM from Shared Meet Tab Audio) to transcribe into the active bot session */
+export async function uploadBotAudioChunk(
+  decisionId: number,
+  sessionId: number,
+  audioBlob: Blob,
+  speaker: string = "Meet Tab Audio"
+): Promise<GoogleMeetBotSession> {
+  const token = getStoredToken();
+  const formData = new FormData();
+  formData.append("file", audioBlob, "tab_audio_chunk.wav");
+  formData.append("speaker", speaker);
+
+  const response = await fetch(
+    `${API_BASE_URL}/api/decisions/${decisionId}/bot/sessions/${sessionId}/audio-chunk`,
+    {
+      method: "POST",
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: formData,
+    }
+  );
+
+  if (!response.ok) {
+    let errorDetail = `Tab audio upload failed (${response.status})`;
+    try {
+      const errorJson = await response.json();
+      if (errorJson.detail) errorDetail = errorJson.detail;
+    } catch {
+      // Non-JSON response
+    }
+    throw new ApiError(response.status, errorDetail);
+  }
+
+  return response.json() as Promise<GoogleMeetBotSession>;
 }
 
 /** Send private message to the bot as an authenticated participant */
@@ -1976,9 +2015,14 @@ export async function shareGapsToSlack(
 }
 
 export interface LiveCostReceiptItem {
+  pillar_key?: string;
   item_name: string;
   category: string;
   value_display: string;
+  baseline_value?: string;
+  recommended_value?: string;
+  proof_formula?: string;
+  is_applicable?: boolean;
   status: "verified" | "gap_pending" | "context";
   source_stage: string;
 }
@@ -1991,18 +2035,26 @@ export interface SmartCalibratorControl {
   min: number;
   max: number;
   step: number;
+  source_type?: "verified" | "assumption";
 }
 
 export interface LiveCostReceiptResponse {
+  ledger_version?: number;
+  cache_signature?: string;
+  cached?: boolean;
   as_of_date: string;
   pricing_source: string;
   ledger_title: string;
+  savings_headline?: string;
+  field_label?: string;
+  market_benchmarks?: string[];
   decision_archetype: string;
   is_financial: boolean;
   currency: string;
   summary_label: string;
   summary_value: string;
   recommended_option: string;
+  runner_up_option?: string;
   stage_connection: {
     stage1_sources: string[];
     stage2_facts_count: number;
@@ -2013,14 +2065,22 @@ export interface LiveCostReceiptResponse {
   };
   items: LiveCostReceiptItem[];
   calibrator_controls: SmartCalibratorControl[];
+  savings_model?: Record<string, unknown>;
   sources: string[];
 }
 
-/** Fetch today's live market pricing receipt for a decision */
-export async function fetchLiveCostReceipt(decisionId: number): Promise<LiveCostReceiptResponse> {
-  return fetchApi<LiveCostReceiptResponse>(`/api/decisions/${decisionId}/live-cost-receipt`, {
-    method: "POST",
-  });
+/** Fetch persisted or freshly computed Smart Savings & Proof Ledger for a decision */
+export async function fetchLiveCostReceipt(
+  decisionId: number,
+  forceRefresh = false
+): Promise<LiveCostReceiptResponse> {
+  const qs = forceRefresh ? "?force_refresh=true" : "";
+  return fetchApi<LiveCostReceiptResponse>(
+    `/api/decisions/${decisionId}/live-cost-receipt${qs}`,
+    {
+      method: "POST",
+    }
+  );
 }
 
 

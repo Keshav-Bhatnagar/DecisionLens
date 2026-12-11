@@ -28,9 +28,11 @@ import {
   getBotSession,
   getBotSessions,
   sendBotSpeechStream,
+  uploadBotAudioChunk,
   finishBotMeetingAndAnalyze,
   BotFinishAndAnalyzeResponse,
 } from "@/lib/api";
+import { startMeetTabAudioCapture, TabAudioSessionHandle } from "@/lib/tabAudioCapture";
 import PrivateBotChatPanel from "@/components/PrivateBotChatPanel";
 
 interface GoogleMeetBotPanelProps {
@@ -70,6 +72,17 @@ export default function GoogleMeetBotPanel({
   const [isFinishing, setIsFinishing] = useState(false);
   const [finishResult, setFinishResult] = useState<BotFinishAndAnalyzeResponse | null>(null);
   const transcriptBoxRef = useRef<HTMLDivElement | null>(null);
+
+  // Browser Shared Meet Tab Audio Capture
+  const [isSharingTabAudio, setIsSharingTabAudio] = useState(false);
+  const tabCaptureRef = useRef<TabAudioSessionHandle | null>(null);
+
+  useEffect(() => {
+    return () => {
+      tabCaptureRef.current?.stop().catch(() => {});
+      tabCaptureRef.current = null;
+    };
+  }, [decisionId]);
 
   useEffect(() => {
     if (transcriptBoxRef.current && activeSession?.raw_transcript) {
@@ -257,12 +270,82 @@ export default function GoogleMeetBotPanel({
     }
   };
 
+  const handleStopTabAudioCapture = async () => {
+    if (tabCaptureRef.current) {
+      await tabCaptureRef.current.stop().catch(() => {});
+      tabCaptureRef.current = null;
+    }
+    setIsSharingTabAudio(false);
+  };
+
+  const handleToggleTabAudioCapture = async () => {
+    if (isSharingTabAudio) {
+      await handleStopTabAudioCapture();
+      return;
+    }
+
+    setErrorMsg(null);
+    let targetSession = activeSession && activeSession.status !== "completed" ? activeSession : null;
+    try {
+      if (!targetSession) {
+        setIsJoining(true);
+        const fallbackUrl = meetUrlInput.trim() || "https://meet.google.com/tab-audio-live";
+        targetSession = await joinGoogleMeetBot(
+          decisionId,
+          fallbackUrl,
+          botNameInput.trim() || "DecisionLens Bot",
+          "en",
+          true,
+          true
+        );
+        userDismissedActiveRef.current = false;
+        setFinishResult(null);
+        setCallDuration(0);
+        setSpeechTextInput("");
+        setActiveSession(targetSession);
+        setPanelMode("live");
+        refreshSessions();
+      }
+
+      const activeId = targetSession.id;
+      const handle = await startMeetTabAudioCapture({
+        onWavChunk: async (wavBlob) => {
+          const updated = await uploadBotAudioChunk(
+            decisionId,
+            activeId,
+            wavBlob,
+            speechSpeaker.trim() || "Meet Tab Audio"
+          );
+          setActiveSession(updated);
+        },
+        onEnded: () => {
+          tabCaptureRef.current = null;
+          setIsSharingTabAudio(false);
+        },
+        onError: (msg) => {
+          setErrorMsg(msg);
+        },
+      });
+      tabCaptureRef.current = handle;
+      setIsSharingTabAudio(true);
+    } catch (err: any) {
+      const msg = err?.message || "Could not start tab audio capture.";
+      if (!/Permission denied|AbortError|cancelled/i.test(msg)) {
+        setErrorMsg(msg);
+      }
+      setIsSharingTabAudio(false);
+    } finally {
+      setIsJoining(false);
+    }
+  };
+
   const handleFinishAndAnalyze = async () => {
     if (!activeSession || isFinishing) return;
     setIsFinishing(true);
     setErrorMsg(null);
 
     try {
+      await handleStopTabAudioCapture();
       const res = await finishBotMeetingAndAnalyze(decisionId, activeSession.id);
       setFinishResult(res);
       setActiveSession(res.session);
@@ -525,9 +608,19 @@ export default function GoogleMeetBotPanel({
                 {isJoining ? <Loader2 className="w-4 h-4 animate-spin" /> : <Bot className="w-4 h-4" />}
                 <span>{isJoining ? "Sending..." : "Send Bot"}</span>
               </button>
+              <button
+                type="button"
+                onClick={handleToggleTabAudioCapture}
+                disabled={isJoining}
+                title="Capture live audio directly from your signed-in Google Meet browser tab (no bot sign-in required)"
+                className="px-4 py-2.5 bg-[#EDE5D5] hover:bg-[#E0D6BF] text-[#7a4e10] dark:bg-[#221F1C] dark:text-[#D4AA50] dark:hover:bg-[#2E2924] border border-[#cfc7b2] dark:border-[#38332C] text-sm font-semibold rounded-md disabled:opacity-45 transition-colors flex items-center justify-center gap-2 cursor-pointer shrink-0"
+              >
+                <Volume2 className="w-4 h-4" />
+                <span>Share Meet Tab Audio</span>
+              </button>
             </div>
             <p className="text-xs text-[#4f4b40] dark:text-[#A89F91]">
-              Example: <span className="font-mono">https://meet.google.com/abc-defg-hij</span> or just the meeting code <span className="font-mono">abc-defg-hij</span>
+              Example: <span className="font-mono">https://meet.google.com/abc-defg-hij</span> — or use <strong>Share Meet Tab Audio</strong> for instant capture without bot Google sign-in.
             </p>
           </div>
 
@@ -567,6 +660,31 @@ export default function GoogleMeetBotPanel({
                   <ExternalLink className="w-3.5 h-3.5" />
                 </a>
               </div>
+
+              {/* Share / Capture Meet Tab Audio (Bypass Google cloud sign-in blocks instantly) */}
+              <button
+                type="button"
+                onClick={handleToggleTabAudioCapture}
+                disabled={isJoining || activeSession.status === "completed"}
+                title="Stream audio directly from your open Google Meet browser tab"
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 border text-xs font-semibold rounded-md transition-colors cursor-pointer disabled:opacity-45 ${
+                  isSharingTabAudio
+                    ? "bg-emerald-700 text-white border-emerald-800 hover:bg-emerald-800"
+                    : "bg-[#EDE5D5] dark:bg-[#221F1C] hover:bg-[#EDE7D6] border-[#cfc7b2] dark:border-[#38332C] text-[#7a4e10] dark:text-[#D4AA50]"
+                }`}
+              >
+                {isSharingTabAudio ? (
+                  <>
+                    <Radio className="w-3.5 h-3.5 animate-pulse" />
+                    <span>Stop Tab Audio (Live)</span>
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="w-3.5 h-3.5" />
+                    <span>Share Meet Tab Audio</span>
+                  </>
+                )}
+              </button>
 
               {/* Private Participant Invite Link Button */}
               <button
@@ -701,10 +819,26 @@ export default function GoogleMeetBotPanel({
                 className="min-h-[240px] max-h-[360px] overflow-y-auto space-y-1.5 p-2.5 bg-[#F5F1E8] dark:bg-[#1C1917] border border-[#cfc7b2]/40 dark:border-[#38332C]/40 text-[13px] font-mono leading-relaxed"
               >
                 {!activeSession.raw_transcript ? (
-                  <div className="text-center py-12 text-[#6e655a] dark:text-[#A89F91] space-y-2">
-                    <p>{activeSession.runner_note || "Listening for speech in Google Meet..."}</p>
+                  <div className="text-center py-10 px-4 text-[#6e655a] dark:text-[#A89F91] space-y-3">
+                    <p className="max-w-xl mx-auto">
+                      {activeSession.runner_note || "Listening for speech in Google Meet..."}
+                    </p>
+                    {!isSharingTabAudio && (
+                      <div>
+                        <button
+                          type="button"
+                          onClick={handleToggleTabAudioCapture}
+                          className="inline-flex items-center gap-2 px-4 py-2 bg-[#1d1d1b] hover:bg-[#33302b] text-[#F4F0E6] dark:bg-[#D4AA50] dark:text-[#181614] text-xs font-semibold rounded-md transition-colors cursor-pointer"
+                        >
+                          <Volume2 className="w-3.5 h-3.5" />
+                          <span>Capture Your Open Meet Tab Audio (1-Click)</span>
+                        </button>
+                      </div>
+                    )}
                     <p className="text-[11px]">
-                      Participants speaking (or shared tab audio) in the call will appear here every 3 seconds.
+                      {isSharingTabAudio
+                        ? "Streaming your shared Meet tab audio — spoken dialogue appears every 3–4 seconds."
+                        : "Participants speaking (or shared tab audio) in the call will appear here every 3 seconds."}
                     </p>
                   </div>
                 ) : (

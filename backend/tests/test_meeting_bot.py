@@ -340,3 +340,285 @@ def test_force_new_session_on_same_meet_url_starts_clean_transcript(db_session, 
     assert s1.status == "completed"
     assert s2.status == "active"
     assert s2.raw_transcript == ""
+
+
+def test_meet_runner_cookie_normalization_and_headless_diagnostics(monkeypatch):
+    import base64
+    import json
+    import time
+    from app.services.meet_runner import _load_meet_bot_cookies, _format_prejoin_failure_note
+
+    future_ts = int(time.time()) + 86400
+    sample_cookies = [
+        {"name": "SID", "value": "test_sid_val", "domain": ".google.com", "sameSite": "no_restriction"},
+        {"name": "HSID", "value": "test_hsid", "domain": ".google.com", "sameSite": "lax", "expires": future_ts},
+        {"name": "EXPIRED_TRACKER", "value": "stale", "domain": ".google.com", "expires": 1000},
+        {"name": "BAD", "value": "skip_no_domain"},
+    ]
+    encoded = base64.b64encode(json.dumps(sample_cookies).encode("utf-8")).decode("ascii")
+    monkeypatch.setenv("MEET_BOT_COOKIES_B64", encoded)
+
+    loaded = _load_meet_bot_cookies()
+    assert len(loaded) == 2
+    assert loaded[0]["sameSite"] == "None"
+    assert loaded[1]["sameSite"] == "Lax"
+    assert loaded[1]["expires"] == float(future_ts)
+
+    # All-expired auth cookies must yield [] so guest mode is not poisoned
+    only_expired = [{"name": "SID", "value": "old", "domain": ".google.com", "expires": 1000}]
+    monkeypatch.setenv(
+        "MEET_BOT_COOKIES_B64",
+        base64.b64encode(json.dumps(only_expired).encode("utf-8")).decode("ascii"),
+    )
+    assert _load_meet_bot_cookies() == []
+
+    # Cloud headless failure diagnostics must never tell deployed users to use an invisible local browser window
+    no_cookie_msg = _format_prejoin_failure_note(
+        headless=True, cookies_count=0, page_url="https://accounts.google.com/v3/signin", guest_blocked=True
+    )
+    assert "opened browser window" not in no_cookie_msg
+    assert "Share Meet Tab Audio" in no_cookie_msg
+    assert "MEET_BOT_COOKIES_B64" in no_cookie_msg
+
+    with_cookie_msg = _format_prejoin_failure_note(
+        headless=True, cookies_count=12, page_url="https://meet.google.com/abc-defg-hij", guest_blocked=True
+    )
+    assert "opened browser window" not in with_cookie_msg
+    assert "12 cookies" in with_cookie_msg
+    assert "Share Meet Tab Audio" in with_cookie_msg
+
+
+def test_totp_generator_and_bot_credentials_flow(monkeypatch):
+    from app.services.meet_runner import (
+        generate_totp_code,
+        _load_meet_bot_credentials,
+        _attempt_google_account_signin,
+    )
+
+    # Standard RFC 6238 SHA-1 test vector ("12345678901234567890" base32)
+    rfc_secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+    assert generate_totp_code(rfc_secret, for_time=59) == "287082"
+    assert generate_totp_code(rfc_secret, for_time=1111111109) == "081804"
+
+    monkeypatch.setenv("MEET_BOT_EMAIL", "bot.account@example.com")
+    monkeypatch.setenv("MEET_BOT_PASSWORD", "test_only_pwd")
+    monkeypatch.setenv("MEET_BOT_TOTP_SECRET", rfc_secret)
+    email, pwd, totp = _load_meet_bot_credentials()
+    assert (email, pwd, totp) == ("bot.account@example.com", "test_only_pwd", rfc_secret)
+
+    # Lightweight stub supporting dynamic callable visibility matching Playwright Locator semantics
+    class _FakeLoc:
+        def __init__(self, visible=False, on_fill=None, on_click=None):
+            self._visible = visible
+            self._on_fill = on_fill
+            self._on_click = on_click
+            self.first = self
+
+        def _eval(self):
+            return bool(self._visible() if callable(self._visible) else self._visible)
+
+        def count(self):
+            return 1 if self._eval() else 0
+
+        def is_visible(self):
+            return self._eval()
+
+        def wait_for(self, **kwargs):
+            if not self._eval():
+                raise RuntimeError("not visible")
+
+        def fill(self, value):
+            if self._on_fill:
+                self._on_fill(value)
+
+        def click(self):
+            if self._on_click:
+                self._on_click()
+
+    class _FakeChallengePage:
+        def __init__(self):
+            self.url = "https://accounts.google.com/v3/signin"
+            self.step = "email"
+
+        def locator(self, selector):
+            if "identifierId" in selector:
+                return _FakeLoc(visible=lambda: self.step == "email")
+            if "identifierNext" in selector:
+                return _FakeLoc(visible=True, on_click=lambda: setattr(self, "step", "challenge"))
+            if "CAPTCHA" in selector:
+                return _FakeLoc(visible=lambda: self.step == "challenge")
+            return _FakeLoc(visible=False)
+
+    ok_ch, msg_ch = _attempt_google_account_signin(_FakeChallengePage(), email, pwd, totp)
+    assert ok_ch is False
+    assert "challenge" in msg_ch.lower()
+
+    # Lightweight stub verifying email -> password -> TOTP -> Meet redirect
+    class _FakeSuccessPage:
+        def __init__(self):
+            self.url = "https://accounts.google.com/v3/signin"
+            self.step = "email"
+            self.entered = {}
+
+        def locator(self, selector):
+            if "identifierId" in selector:
+                return _FakeLoc(visible=lambda: self.step == "email", on_fill=lambda v: self.entered.__setitem__("email", v))
+            if "identifierNext" in selector:
+                return _FakeLoc(visible=True, on_click=lambda: setattr(self, "step", "pwd"))
+            if "Passwd" in selector:
+                return _FakeLoc(visible=lambda: self.step == "pwd", on_fill=lambda v: self.entered.__setitem__("pwd", v))
+            if "passwordNext" in selector:
+                return _FakeLoc(visible=True, on_click=lambda: setattr(self, "step", "totp"))
+            if "totpPin" in selector:
+                return _FakeLoc(visible=lambda: self.step == "totp", on_fill=lambda v: self.entered.__setitem__("totp", v))
+            if "totpNext" in selector:
+                return _FakeLoc(
+                    visible=True,
+                    on_click=lambda: setattr(self, "url", "https://meet.google.com/abc-defg-hij"),
+                )
+            return _FakeLoc(visible=False)
+
+    succ_page = _FakeSuccessPage()
+    ok_succ, msg_succ = _attempt_google_account_signin(succ_page, email, pwd, totp)
+    assert ok_succ is True
+    assert msg_succ == ""
+    assert succ_page.entered["email"] == email
+    assert succ_page.entered["pwd"] == pwd
+    assert len(succ_page.entered["totp"]) == 6
+    assert succ_page.entered["totp"].isdigit()
+
+    # Verify ServiceLogin redirect from Meet + Google Account Chooser ("Use another account") handling
+    class _FakeChooserPage:
+        def __init__(self):
+            self.url = "https://meet.google.com/abc-defg-hij"
+            self.step = "meet"
+            self.entered = {}
+
+        def wait_for_timeout(self, ms):
+            pass
+
+        def goto(self, url, **kwargs):
+            self.url = url
+            self.step = "chooser"
+
+        def locator(self, selector):
+            if "Use another account" in selector:
+                return _FakeLoc(
+                    visible=lambda: self.step == "chooser",
+                    on_click=lambda: setattr(self, "step", "email"),
+                )
+            if "identifierId" in selector:
+                return _FakeLoc(visible=lambda: self.step == "email", on_fill=lambda v: self.entered.__setitem__("email", v))
+            if "identifierNext" in selector:
+                return _FakeLoc(visible=lambda: self.step == "email", on_click=lambda: setattr(self, "step", "pwd"))
+            if "Passwd" in selector:
+                return _FakeLoc(visible=lambda: self.step == "pwd", on_fill=lambda v: self.entered.__setitem__("pwd", v))
+            if "passwordNext" in selector:
+                return _FakeLoc(
+                    visible=lambda: self.step == "pwd",
+                    on_click=lambda: setattr(self, "url", "https://meet.google.com/abc-defg-hij"),
+                )
+            return _FakeLoc(visible=False)
+
+    chooser_page = _FakeChooserPage()
+    ok_ch2, msg_ch2 = _attempt_google_account_signin(
+        chooser_page, email, pwd, totp, continue_url="https://meet.google.com/abc-defg-hij"
+    )
+    assert ok_ch2 is True
+    assert msg_ch2 == ""
+    assert chooser_page.entered["email"] == email
+    assert chooser_page.entered["pwd"] == pwd
+
+    # Verify post-password Google onboarding prompt ("Not now" passkey/recovery) auto-dismisses -> Meet
+    class _FakeOnboardingPage:
+        def __init__(self):
+            self.url = "https://accounts.google.com/v3/signin"
+            self.step = "email"
+
+        def wait_for_timeout(self, ms):
+            pass
+
+        def locator(self, selector):
+            if "identifierId" in selector:
+                return _FakeLoc(visible=lambda: self.step == "email")
+            if "identifierNext" in selector:
+                return _FakeLoc(visible=lambda: self.step == "email", on_click=lambda: setattr(self, "step", "pwd"))
+            if "Passwd" in selector:
+                return _FakeLoc(visible=lambda: self.step == "pwd")
+            if "passwordNext" in selector:
+                return _FakeLoc(visible=lambda: self.step == "pwd", on_click=lambda: setattr(self, "step", "passkey"))
+            if "Not now" in selector:
+                return _FakeLoc(
+                    visible=lambda: self.step == "passkey",
+                    on_click=lambda: setattr(self, "url", "https://meet.google.com/abc-defg-hij"),
+                )
+            return _FakeLoc(visible=False)
+
+    onb_page = _FakeOnboardingPage()
+    ok_onb, msg_onb = _attempt_google_account_signin(onb_page, email, pwd, totp)
+    assert ok_onb is True
+    assert msg_onb == ""
+
+
+def test_tab_audio_skip_browser_and_audio_chunk_transcription(client, db_session, registered_user):
+    import io
+    import struct
+    import wave
+
+    headers = {"Authorization": f"Bearer {registered_user['token']}"}
+    user = registered_user["user"]
+    folder = Folder(name="Tab Audio Folder", owner_id=user.id)
+    db_session.add(folder)
+    db_session.commit()
+
+    decision = Decision(
+        title="Postgres Read Replica vs Caching",
+        domain="SOFTWARE",
+        owner_id=user.id,
+        folder_id=folder.id,
+    )
+    db_session.add(decision)
+    db_session.commit()
+
+    # 1. Start session with skip_browser=True (Tab Audio mode)
+    join_res = client.post(
+        f"/api/decisions/{decision.id}/bot/join-meet",
+        json={
+            "meet_url": "https://meet.google.com/tab-audio-live",
+            "bot_name": "DecisionLens Bot",
+            "skip_browser": True,
+        },
+        headers=headers,
+    )
+    assert join_res.status_code == 201
+    session_data = join_res.json()
+    session_id = session_data["id"]
+    assert session_data["status"] == "active"
+    assert "Shared Meet Tab Audio" in session_data["runner_note"]
+
+    # Simulate cloud browser failure before user fails over to Shared Tab Audio
+    db_session_obj = db_session.get(GoogleMeetBotSession, session_id)
+    db_session_obj.status = "failed"
+    db_session.commit()
+
+    # 2. Construct valid 0.2s 16kHz mono PCM WAV payload
+    wav_io = io.BytesIO()
+    with wave.open(wav_io, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(struct.pack("<" + "h" * 3200, *([1000] * 3200)))
+    wav_bytes = wav_io.getvalue()
+
+    chunk_res = client.post(
+        f"/api/decisions/{decision.id}/bot/sessions/{session_id}/audio-chunk?force_mock=true",
+        files={"file": ("tab_audio_chunk.wav", wav_bytes, "audio/wav")},
+        data={"speaker": "Alice (Meet)"},
+        headers=headers,
+    )
+    assert chunk_res.status_code == 200
+    chunk_data = chunk_res.json()
+    assert chunk_data["status"] == "active"
+    assert chunk_data["audio_chunks_received"] == 1
+    assert "Alice (Meet):" in chunk_data["raw_transcript"]
+
