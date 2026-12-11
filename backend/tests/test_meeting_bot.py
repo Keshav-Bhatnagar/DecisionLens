@@ -372,6 +372,21 @@ def test_meet_runner_cookie_normalization_and_headless_diagnostics(monkeypatch):
     )
     assert _load_meet_bot_cookies() == []
 
+    # SAPISID-only cookie jars without SID/__Secure-1PSID must not pass as authenticated
+    sapisid_only = [{"name": "SAPISID", "value": "stale_only", "domain": ".google.com", "expires": future_ts}]
+    monkeypatch.setenv(
+        "MEET_BOT_COOKIES_B64",
+        base64.b64encode(json.dumps(sapisid_only).encode("utf-8")).decode("ascii"),
+    )
+    assert _load_meet_bot_cookies() == []
+
+    # Never clear explicitly loaded MEET_BOT_COOKIES_B64 even when credentials are set on fresh container
+    from app.services.meet_runner import _should_clear_profile_cookies
+
+    assert _should_clear_profile_cookies(loaded, True, False, "", "bot@example.com") is False
+    assert _should_clear_profile_cookies([], True, False, "", "bot@example.com") is True
+    assert _should_clear_profile_cookies([], True, False, "bot@example.com", "bot@example.com") is False
+
     # Cloud headless failure diagnostics must never tell deployed users to use an invisible local browser window
     no_cookie_msg = _format_prejoin_failure_note(
         headless=True, cookies_count=0, page_url="https://accounts.google.com/v3/signin", guest_blocked=True

@@ -75,6 +75,7 @@ def _verify_headless(cookies: list[dict]) -> tuple[bool, str]:
             ctx = p.chromium.launch_persistent_context(
                 user_data_dir=tmp_dir,
                 headless=True,
+                ignore_default_args=["--enable-automation"],
                 args=[
                     "--disable-blink-features=AutomationControlled",
                     "--no-sandbox",
@@ -145,16 +146,24 @@ def main() -> int:
         profile_dir.mkdir(parents=True, exist_ok=True)
 
         with sync_playwright() as p:
-            context = p.chromium.launch_persistent_context(
-                user_data_dir=str(profile_dir),
-                headless=args.export_only,
-                args=[
+            launch_opts = {
+                "user_data_dir": str(profile_dir),
+                "headless": args.export_only,
+                "ignore_default_args": ["--enable-automation"],
+                "args": [
                     "--disable-blink-features=AutomationControlled",
                     "--no-sandbox",
                     "--disable-setuid-sandbox",
                     "--disable-dev-shm-usage",
                 ],
-            )
+            }
+            if not args.export_only:
+                try:
+                    context = p.chromium.launch_persistent_context(**launch_opts, channel="chrome")
+                except Exception:
+                    context = p.chromium.launch_persistent_context(**launch_opts)
+            else:
+                context = p.chromium.launch_persistent_context(**launch_opts)
             try:
                 page = context.pages[0] if context.pages else context.new_page()
                 page.goto("https://meet.google.com/", wait_until="domcontentloaded", timeout=30000)
@@ -174,12 +183,12 @@ def main() -> int:
 
     google_cookies = _normalize_cookies(all_cookies)
     auth_cookie_names = {c["name"] for c in google_cookies}
-    has_auth = any(k in auth_cookie_names for k in ("SID", "__Secure-1PSID", "__Secure-3PSID", "SAPISID"))
+    has_auth = any(k in auth_cookie_names for k in ("SID", "__Secure-1PSID", "__Secure-3PSID"))
 
     if not google_cookies or not has_auth:
         print(
             f"\nWARNING: Only found {len(google_cookies)} Google cookies and no authenticated SID/__Secure-1PSID session cookies.\n"
-            "Make sure you signed into a Google account in the browser window before pressing ENTER."
+            "Make sure you signed into your Bot Google account in the browser window before pressing ENTER."
         )
         return 2
 

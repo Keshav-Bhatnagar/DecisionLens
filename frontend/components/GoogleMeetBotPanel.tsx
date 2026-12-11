@@ -853,17 +853,24 @@ export default function GoogleMeetBotPanel({
                       {activeSession.runner_note || "Listening for speech in Google Meet..."}
                     </p>
                     {(activeSession.status === "failed" ||
-                      /blocked|challenge|sign in|login|invited participant|host controls/i.test(
+                      /blocked|challenge|sign in|login|invited participant|host controls|cookies|cloud|restarted/i.test(
                         activeSession.runner_note || ""
                       )) && (
                       <div className="max-w-lg mx-auto p-3.5 rounded-md bg-[#EDE5D5] dark:bg-[#221F1C] border border-[#cfc7b2] dark:border-[#38332C] text-left space-y-2.5 text-xs">
                         <div className="font-bold text-[#7a4e10] dark:text-[#D4AA50] uppercase tracking-wider text-[11px]">
-                          How to Let DecisionLens Join This Call
+                          How to Capture Audio for This Call
                         </div>
+                        <p className="text-[#4f4b40] dark:text-[#A89F91]">
+                          <strong>Fastest (works immediately on Azure):</strong> Click{" "}
+                          <strong>Capture Your Open Meet Tab Audio (1-Click)</strong> below and pick your open Google Meet tab — no cloud Google sign-in needed.
+                        </p>
                         {activeSession.bot_invite_email ? (
-                          <div className="space-y-1.5">
+                          <div className="space-y-1.5 pt-1 border-t border-[#cfc7b2]/60 dark:border-[#38332C]/60">
                             <p className="text-[#4f4b40] dark:text-[#A89F91]">
-                              1. Add DecisionLens as a participant in your Google Meet / Calendar invite (or set Host Controls → Open):
+                              <strong>Or for automated cloud bot join:</strong> Inviting{" "}
+                              <code className="font-mono">{activeSession.bot_invite_email}</code> or setting{" "}
+                              <strong>Open</strong> also requires active{" "}
+                              <code className="font-mono">MEET_BOT_COOKIES_B64</code> session cookies on the server (Google blocks fresh logins &amp; unsigned cloud browsers from Azure IPs):
                             </p>
                             <div className="flex flex-wrap items-center gap-2">
                               <code className="px-2 py-1 rounded bg-[#F5F1E8] dark:bg-[#181614] border border-[#cfc7b2] dark:border-[#38332C] font-mono text-[11px] text-[#1d1d1b] dark:text-[#F0EAE1] select-all">
@@ -889,9 +896,9 @@ export default function GoogleMeetBotPanel({
                             </div>
                           </div>
                         ) : (
-                          <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#cfc7b2]/60 dark:border-[#38332C]/60">
                             <p className="text-[#4f4b40] dark:text-[#A89F91]">
-                              1. In Google Meet, set <strong>Host controls → Meeting access → Open</strong>, then retry:
+                              For automated cloud join, configure active <code className="font-mono">MEET_BOT_COOKIES_B64</code> on the server or retry:
                             </p>
                             <button
                               type="button"
@@ -904,9 +911,6 @@ export default function GoogleMeetBotPanel({
                             </button>
                           </div>
                         )}
-                        <p className="text-[#4f4b40] dark:text-[#A89F91]">
-                          2. Or skip waiting on Google Meet bots completely and stream directly from your browser tab below:
-                        </p>
                       </div>
                     )}
                     {!isSharingTabAudio && (

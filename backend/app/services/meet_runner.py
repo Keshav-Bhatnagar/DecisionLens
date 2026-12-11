@@ -161,10 +161,10 @@ def _load_meet_bot_cookies() -> List[dict]:
         parsed = json.loads(decoded)
         if isinstance(parsed, list):
             valid = _normalize_playwright_cookies(parsed, drop_expired=True)
-            auth_names = {"SID", "__Secure-1PSID", "__Secure-3PSID", "SAPISID", "__Secure-1PSIDTS"}
+            auth_names = {"SID", "__Secure-1PSID", "__Secure-3PSID"}
             if any(c.get("name") in auth_names for c in valid):
                 return valid
-            logger.info("Meet cookies exist (%d items) but contain no active Google auth session cookie.", len(valid))
+            logger.info("Meet cookies exist (%d items) but contain no active Google SID/__Secure-1PSID session cookie.", len(valid))
     except Exception as exc:
         logger.warning("Failed to decode/parse MEET_BOT_COOKIES_B64: %s", exc)
     return []
@@ -181,9 +181,9 @@ def _format_prejoin_failure_note(
 ) -> str:
     """Return an honest, actionable status note tailored to local vs cloud-headless execution."""
     invite_hint = (
-        f"Add '{bot_email}' as a participant in your Meet / Calendar invite (or set Host Controls -> Open)"
+        f"Invite '{bot_email}' with active MEET_BOT_COOKIES_B64 (or set Workspace Host Controls -> Open)"
         if bot_email
-        else "Set Google Meet Host Controls -> Meeting access -> Open"
+        else "Configure active MEET_BOT_COOKIES_B64 or set Workspace Host Controls -> Open"
     )
     if not headless:
         if auth_detail:
@@ -195,27 +195,33 @@ def _format_prejoin_failure_note(
         return "Please sign in once in the opened browser window if Google requires login."
 
     if auth_detail:
-        return f"{auth_detail} {invite_hint}, or click 'Share Meet Tab Audio' below."
+        if cookies_count == 0:
+            participant_part = f" for '{bot_email}' (participant invite)" if bot_email else ""
+            return (
+                f"{auth_detail} Google blocks fresh password logins from cloud IPs and unsigned guests on personal Open calls. "
+                f"Click 'Share Meet Tab Audio' below (works immediately without login) or set MEET_BOT_COOKIES_B64{participant_part}."
+            )
+        return f"{auth_detail} Click 'Share Meet Tab Audio' below or refresh stale MEET_BOT_COOKIES_B64."
 
     on_google_login = "accounts.google.com" in (page_url or "").lower()
     if cookies_count == 0 and not has_credentials:
         if guest_blocked or on_google_login:
             return (
-                "Meet blocked guest entry on cloud server — set Host Controls -> Open, configure MEET_BOT_COOKIES_B64, "
-                "or click 'Share Meet Tab Audio' below."
+                "Meet blocked guest entry from cloud server — personal @gmail.com hosts require signed-in Google cookies (MEET_BOT_COOKIES_B64). "
+                "Click 'Share Meet Tab Audio' below for instant capture."
             )
         return (
-            "Cloud bot could not join Meet pre-join — set Host Controls -> Open or click 'Share Meet Tab Audio' below."
+            "Cloud bot could not reach Meet pre-join — click 'Share Meet Tab Audio' below for instant capture."
         )
 
     if guest_blocked or on_google_login:
         prefix = (
-            f"Loaded {cookies_count} cookies from MEET_BOT_COOKIES_B64, but Google requested verification."
+            f"Loaded {cookies_count} cookies from MEET_BOT_COOKIES_B64, but Google requested verification (cookies may be stale or Meet restricted guest entry)."
             if cookies_count > 0
-            else "Google Meet blocked entry without verification."
+            else "Google Meet blocked unsigned cloud entry."
         )
-        return f"{prefix} {invite_hint}, or click 'Share Meet Tab Audio' below."
-    return f"Could not reach Meet join button — {invite_hint}, or click 'Share Meet Tab Audio' below."
+        return f"{prefix} Click 'Share Meet Tab Audio' below or {invite_hint}."
+    return f"Could not reach Meet join button — click 'Share Meet Tab Audio' below or {invite_hint}."
 
 
 def should_attempt_credential_fallback(
@@ -228,6 +234,19 @@ def should_attempt_credential_fallback(
     if joined_clicked or not has_credentials:
         return False
     return bool(guest_blocked or "accounts.google.com" in (page_url or "").lower())
+
+
+def _should_clear_profile_cookies(
+    loaded_cookies: list,
+    has_credentials: bool,
+    use_guest_temp: bool,
+    recorded_email: str,
+    bot_email: str,
+) -> bool:
+    """Never wipe explicitly loaded MEET_BOT_COOKIES_B64 when bot credentials are also set."""
+    if loaded_cookies or use_guest_temp or not has_credentials:
+        return False
+    return (recorded_email or "").strip().lower() != (bot_email or "").strip().lower()
 
 
 def _cleanup_stale_profile_locks(profile_dir: Path) -> None:
@@ -456,24 +475,28 @@ def _click_meet_prejoin_prompts(page, bot_name: str, timeout_sec: float = 15.0) 
             except Exception:
                 pass
 
-        # 3. Fill guest display name if prompted
+        # 3. Fill guest display name if prompted (only when empty or different to avoid resetting React state)
         name_input = page.locator("input[aria-label*='Your name' i], input[placeholder*='name' i]").first
         try:
             if name_input.count() > 0 and name_input.is_visible():
-                name_input.fill(bot_name)
-                time.sleep(0.3)
+                current_val = (name_input.input_value() or "").strip()
+                if current_val != bot_name:
+                    name_input.fill(bot_name)
+                    time.sleep(0.35)
         except Exception:
             pass
 
-        # 4. Attempt click on Ask to join / Join now / Join
+        # 4. Attempt click on Ask to join / Join now / Join (verify enabled before returning success)
         for join_label in join_labels:
             join_btn = page.locator(
                 f"button:has-text('{join_label}'), [role='button']:has-text('{join_label}')"
             ).first
             try:
                 if join_btn.count() > 0 and join_btn.is_visible():
-                    join_btn.click()
-                    return True, False, join_label
+                    aria_disabled = (join_btn.get_attribute("aria-disabled") or "").lower() == "true"
+                    if not aria_disabled and join_btn.is_enabled():
+                        join_btn.click()
+                        return True, False, join_label
             except Exception:
                 pass
 
@@ -483,7 +506,7 @@ def _click_meet_prejoin_prompts(page, bot_name: str, timeout_sec: float = 15.0) 
             return False, True, ""
 
         blocked_loc = page.locator(
-            "text=/You can't join|You cannot join|aren't allowed to join|You must sign in|Sign in to continue/i"
+            "text=/You can't join|You cannot join|aren't allowed to join|You must sign in|Sign in to continue|Sign in to join/i"
         ).first
         try:
             if blocked_loc.count() > 0 and blocked_loc.is_visible():
@@ -493,10 +516,22 @@ def _click_meet_prejoin_prompts(page, bot_name: str, timeout_sec: float = 15.0) 
 
         time.sleep(0.5)
 
-    sign_in_btn = page.locator("a:has-text('Sign in'), button:has-text('Sign in'), [role='button']:has-text('Sign in')").first
+    # Do not confuse a benign top-header 'Sign in' link with a sign-in block if guest name input was active
+    sign_in_prompt = page.locator(
+        "text=/Sign in to join|You must sign in|You can't join|Sign in with a Google Account/i"
+    ).first
+    sign_in_btn = page.locator("button:has-text('Sign in'), [role='button']:has-text('Sign in')").first
+    has_name_box = False
+    try:
+        ni = page.locator("input[aria-label*='Your name' i], input[placeholder*='name' i]").first
+        has_name_box = ni.count() > 0 and ni.is_visible()
+    except Exception:
+        pass
     blocked = False
     try:
-        blocked = sign_in_btn.count() > 0 and sign_in_btn.is_visible()
+        explicit_block = sign_in_prompt.count() > 0 and sign_in_prompt.is_visible()
+        header_or_cta_signin = (not has_name_box) and sign_in_btn.count() > 0 and sign_in_btn.is_visible()
+        blocked = bool(explicit_block or header_or_cta_signin)
     except Exception:
         pass
     return False, blocked, ""
@@ -1495,6 +1530,7 @@ class MeetBotRunner:
                     "viewport": {"width": 1280, "height": 800},
                     "locale": "en-US",
                     "args": launch_args,
+                    "ignore_default_args": ["--enable-automation"],
                     "permissions": ["microphone", "camera"],
                 }
                 if sys.platform.startswith("linux"):
@@ -1505,26 +1541,32 @@ class MeetBotRunner:
                 if self.headless:
                     context_kwargs["user_agent"] = _build_headless_user_agent()
                 context = p.chromium.launch_persistent_context(**context_kwargs)
+                auth_marker_file = profile_dir / ".dl_auth_email"
+                recorded_email = ""
+                if not loaded_cookies and has_credentials and not use_guest_temp:
+                    try:
+                        if auth_marker_file.exists():
+                            recorded_email = auth_marker_file.read_text(encoding="utf-8").strip().lower()
+                    except OSError:
+                        pass
+                if _should_clear_profile_cookies(
+                    loaded_cookies=loaded_cookies,
+                    has_credentials=has_credentials,
+                    use_guest_temp=use_guest_temp,
+                    recorded_email=recorded_email,
+                    bot_email=bot_email,
+                ):
+                    # Clear stale/manual browser session cookies only when not injecting MEET_BOT_COOKIES_B64
+                    try:
+                        context.clear_cookies()
+                    except Exception as clr_exc:
+                        logger.debug("Could not clear old cookies: %s", clr_exc)
                 if loaded_cookies:
                     try:
                         context.add_cookies(loaded_cookies)
                         logger.info("Loaded %d active Meet bot cookies into Playwright context", len(loaded_cookies))
                     except Exception as cookie_exc:
                         logger.warning("Failed to load Meet bot cookies: %s", cookie_exc)
-                auth_marker_file = profile_dir / ".dl_auth_email"
-                if has_credentials and not use_guest_temp:
-                    recorded_email = ""
-                    try:
-                        if auth_marker_file.exists():
-                            recorded_email = auth_marker_file.read_text(encoding="utf-8").strip().lower()
-                    except OSError:
-                        pass
-                    if recorded_email != bot_email.lower():
-                        # Clear stale/manual browser session cookies before trying clean guest-first Meet join
-                        try:
-                            context.clear_cookies()
-                        except Exception as clr_exc:
-                            logger.debug("Could not clear old cookies: %s", clr_exc)
                 try:
                     page = context.pages[0] if context.pages else context.new_page()
                     page.on(
@@ -1561,8 +1603,8 @@ class MeetBotRunner:
                             raise
                     try:
                         page.locator(
-                            "button:has-text('Ask to join'), button:has-text('Join now'), button:has-text('Continue without microphone and camera'), input[aria-label*='name' i], a:has-text('Sign in'), button:has-text('Sign in'), [role='button']:has-text('Sign in')"
-                        ).first.wait_for(state="visible", timeout=8000)
+                            "button:has-text('Ask to join'), button:has-text('Join now'), button:has-text('Continue without microphone and camera'), button:has-text('Continue without microphone'), input[aria-label*='name' i], input[placeholder*='name' i], text=/You can't join|Sign in to join|Sign in to continue/i"
+                        ).first.wait_for(state="visible", timeout=10000)
                     except Exception:
                         time.sleep(0.8)
 
@@ -1571,7 +1613,7 @@ class MeetBotRunner:
                     joined_clicked, guest_blocked, join_label = _click_meet_prejoin_prompts(
                         page=page,
                         bot_name=self.bot_name,
-                        timeout_sec=7.0 if self.headless else 5.0,
+                        timeout_sec=12.0 if self.headless else 5.0,
                     )
                     auth_detail = ""
                     if should_attempt_credential_fallback(
