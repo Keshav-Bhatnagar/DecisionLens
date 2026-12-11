@@ -284,8 +284,14 @@ def _build_deterministic_answer(
             )
         parts.append("**Stage 6 Outcomes & Folder Precedents:**\n" + "\n".join(o_lines))
 
-    if len(parts) == 1 and summary:
-        parts.append(summary[:500])
+    if len(parts) == 1:
+        # Check if the question overlaps meaningfully with the decision summary/problem statement
+        q_tokens = {w for w in q_lower.split() if len(w) >= 4}
+        summary_low = summary.lower()
+        if summary and any(t in summary_low for t in q_tokens):
+            parts.append(summary[:500])
+        else:
+            return "I do not know — this information is not present in the decision record."
 
     return "\n\n".join(parts)
 
@@ -310,14 +316,11 @@ def answer_decision_question(
         if client and provider != "mock":
             system_prompt = (
                 "You are DecisionLens's Executive Decision Advisor.\n"
-                "Answer the user's follow-up question strictly grounded in the provided Decision Record, "
-                "Stage 6 outcomes, and Multi-Domain Standards.\n"
+                "Answer the user's question strictly from the provided DECISION RECORD.\n"
                 "Rules:\n"
-                "- Cite specific option names, scores, constraints, resolved/open gaps, risks, outcome utility ratings (e.g. X/10), or roadmap timelines from the record.\n"
-                "- Cross-check against Multi-Domain Standards (and preserve their official URLs when relevant) if legal, security, finance, or architecture risks apply.\n"
-                "- If the user asks a 'what-if' scenario (e.g., budget cut, tighter deadline), reason explicitly from the recorded constraints and trade-offs.\n"
-                "- If a specific fact is missing from the record, state clearly what is missing instead of inventing numbers.\n"
-                "- Keep the response crisp, well-structured, and directly actionable."
+                "- If the information needed to answer the question IS present in the Decision Record, give a thorough, crisp, executive-grade answer citing exact option names, scores, constraints, resolved/open gaps, risks, outcome utility ratings (e.g. X/10), or roadmap timelines.\n"
+                "- If the information is NOT present in the Decision Record, do NOT guess, extrapolate, or give generic advice. Reply clearly: \"I do not know — this information is not present in the decision record.\" (you may add 1 short sentence naming what specific data or gap is missing).\n"
+                "- Only reference Multi-Domain Standards when directly tied to an option or constraint in the record."
             )
 
             history_block = ""

@@ -96,3 +96,16 @@ def test_ask_decision_requires_valid_question_and_access(client: TestClient, db_
         json={"question": "What is the risk?", "force_mock": True},
     )
     assert missing_res.status_code == 404
+
+
+def test_ask_decision_abstains_when_info_missing(client: TestClient, db_session: Session):
+    headers, decision = _setup_decision(client, db_session)
+
+    res = client.post(
+        f"/api/decisions/{decision.id}/ask",
+        headers=headers,
+        json={"question": "What is our CEO's favorite pizza topping?", "force_mock": True},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert "i do not know" in data["answer"].lower()
