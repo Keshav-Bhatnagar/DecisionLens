@@ -215,6 +215,18 @@ def _format_prejoin_failure_note(
     )
 
 
+def should_attempt_credential_fallback(
+    joined_clicked: bool,
+    guest_blocked: bool,
+    page_url: str,
+    has_credentials: bool,
+) -> bool:
+    """Only fall back to accounts.google.com credentials when guest/open join could not succeed."""
+    if joined_clicked or not has_credentials:
+        return False
+    return bool(guest_blocked or "accounts.google.com" in (page_url or "").lower())
+
+
 def _cleanup_stale_profile_locks(profile_dir: Path) -> None:
     """Remove stale Chromium lockfiles left behind by crashed processes or container restarts."""
     for name in ("SingletonLock", "SingletonCookie", "SingletonSocket", "lockfile"):
@@ -1497,7 +1509,6 @@ class MeetBotRunner:
                     except Exception as cookie_exc:
                         logger.warning("Failed to load Meet bot cookies: %s", cookie_exc)
                 auth_marker_file = profile_dir / ".dl_auth_email"
-                should_direct_login = False
                 if has_credentials and not use_guest_temp:
                     recorded_email = ""
                     try:
@@ -1506,12 +1517,11 @@ class MeetBotRunner:
                     except OSError:
                         pass
                     if recorded_email != bot_email.lower():
-                        # Clear prior manually signed-in browser session so configured .env bot account signs in cleanly
+                        # Clear stale/manual browser session cookies before trying clean guest-first Meet join
                         try:
                             context.clear_cookies()
                         except Exception as clr_exc:
                             logger.debug("Could not clear old cookies: %s", clr_exc)
-                        should_direct_login = not bool(loaded_cookies)
                 try:
                     page = context.pages[0] if context.pages else context.new_page()
                     page.on(
@@ -1537,108 +1547,61 @@ class MeetBotRunner:
                         ),
                     )
 
-                    initial_url = (
-                        f"https://accounts.google.com/ServiceLogin?continue={quote(self.meet_url, safe='')}"
-                        if should_direct_login
-                        else self.meet_url
-                    )
-                    self._update_status(
-                        "connecting",
-                        "Opening Google account login..." if should_direct_login else "Navigating to Google Meet...",
-                    )
+                    self._update_status("connecting", "Navigating to Google Meet (checking guest/open access)...")
                     try:
-                        page.goto(initial_url, wait_until="domcontentloaded", timeout=15000)
+                        page.goto(self.meet_url, wait_until="domcontentloaded", timeout=15000)
                     except Exception as goto_exc:
                         if "Timeout" in str(goto_exc):
                             logger.warning("Meet goto domcontentloaded timed out, switching to commit: %s", goto_exc)
-                            page.goto(initial_url, wait_until="commit", timeout=18000)
+                            page.goto(self.meet_url, wait_until="commit", timeout=18000)
                         else:
                             raise
-                    if not should_direct_login:
-                        try:
-                            page.locator(
-                                "button:has-text('Ask to join'), button:has-text('Join now'), button:has-text('Continue without microphone and camera'), input[aria-label*='name' i], a:has-text('Sign in'), button:has-text('Sign in')"
-                            ).first.wait_for(state="visible", timeout=8000)
-                        except Exception:
-                            time.sleep(0.8)
+                    try:
+                        page.locator(
+                            "button:has-text('Ask to join'), button:has-text('Join now'), button:has-text('Continue without microphone and camera'), input[aria-label*='name' i], a:has-text('Sign in'), button:has-text('Sign in'), [role='button']:has-text('Sign in')"
+                        ).first.wait_for(state="visible", timeout=8000)
+                    except Exception:
+                        time.sleep(0.8)
 
-                    joined_clicked = False
-                    guest_blocked = False
-                    join_label = ""
+                    # Smart Guest-First Check: Try Open/Guest join or existing session cookies FIRST.
+                    # Only invoke dedicated .env credentials if Google Meet explicitly forces Sign-In.
+                    joined_clicked, guest_blocked, join_label = _click_meet_prejoin_prompts(
+                        page=page,
+                        bot_name=self.bot_name,
+                        timeout_sec=7.0 if self.headless else 5.0,
+                    )
                     auth_detail = ""
-
-                    # When dedicated .env credentials are configured and browser is not yet authenticated
-                    # (direct login, Sign in button visible, guest name prompt visible, or redirected to accounts.google.com),
-                    # authenticate using .env credentials BEFORE joining as a guest.
-                    if has_credentials:
-                        needs_signin = should_direct_login or ("accounts.google.com" in (page.url or "").lower())
-                        if not needs_signin:
-                            try:
-                                needs_signin = (
-                                    page.locator(
-                                        "a:has-text('Sign in'), button:has-text('Sign in'), [role='button']:has-text('Sign in'), input[aria-label*='Your name' i], input[placeholder*='name' i]"
-                                    ).first.is_visible()
-                                )
-                            except Exception:
-                                pass
-                        if needs_signin:
-                            self._update_status(
-                                "connecting",
-                                "Authenticating dedicated DecisionLens Bot Google account...",
-                            )
-                            signed_ok, auth_detail = _attempt_google_account_signin(
-                                page=page,
-                                email=bot_email,
-                                password=bot_password,
-                                totp_secret=bot_totp,
-                                continue_url=self.meet_url,
-                                status_cb=self._update_status,
-                            )
-                            if signed_ok:
-                                try:
-                                    auth_marker_file.write_text(bot_email.lower(), encoding="utf-8")
-                                except OSError:
-                                    pass
-                                if self.meet_url.split("?")[0] not in (page.url or ""):
-                                    page.goto(self.meet_url, wait_until="domcontentloaded", timeout=15000)
-                                    time.sleep(1.0)
-
-                    if not auth_detail:
-                        joined_clicked, guest_blocked, join_label = _click_meet_prejoin_prompts(
-                            page=page,
-                            bot_name=self.bot_name,
-                            timeout_sec=10.0 if self.headless else 6.0,
+                    if should_attempt_credential_fallback(
+                        joined_clicked=joined_clicked,
+                        guest_blocked=guest_blocked,
+                        page_url=page.url or "",
+                        has_credentials=has_credentials,
+                    ):
+                        self._update_status(
+                            "connecting",
+                            "Meet requires login — authenticating dedicated DecisionLens Bot Google account...",
                         )
-                        if (
-                            not joined_clicked
-                            and has_credentials
-                            and (guest_blocked or "accounts.google.com" in (page.url or "").lower())
-                        ):
-                            self._update_status(
-                                "connecting",
-                                "Authenticating dedicated DecisionLens Bot Google account...",
-                            )
-                            signed_ok, auth_detail = _attempt_google_account_signin(
+                        signed_ok, auth_detail = _attempt_google_account_signin(
+                            page=page,
+                            email=bot_email,
+                            password=bot_password,
+                            totp_secret=bot_totp,
+                            continue_url=self.meet_url,
+                            status_cb=self._update_status,
+                        )
+                        if signed_ok:
+                            try:
+                                auth_marker_file.write_text(bot_email.lower(), encoding="utf-8")
+                            except OSError:
+                                pass
+                            if self.meet_url.split("?")[0] not in (page.url or ""):
+                                page.goto(self.meet_url, wait_until="domcontentloaded", timeout=15000)
+                                time.sleep(1.0)
+                            joined_clicked, guest_blocked, join_label = _click_meet_prejoin_prompts(
                                 page=page,
-                                email=bot_email,
-                                password=bot_password,
-                                totp_secret=bot_totp,
-                                continue_url=self.meet_url,
-                                status_cb=self._update_status,
+                                bot_name=self.bot_name,
+                                timeout_sec=8.0,
                             )
-                            if signed_ok:
-                                try:
-                                    auth_marker_file.write_text(bot_email.lower(), encoding="utf-8")
-                                except OSError:
-                                    pass
-                                if self.meet_url.split("?")[0] not in (page.url or ""):
-                                    page.goto(self.meet_url, wait_until="domcontentloaded", timeout=15000)
-                                    time.sleep(1.0)
-                                joined_clicked, guest_blocked, join_label = _click_meet_prejoin_prompts(
-                                    page=page,
-                                    bot_name=self.bot_name,
-                                    timeout_sec=9.0,
-                                )
 
                     if joined_clicked:
                         try:

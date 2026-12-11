@@ -574,6 +574,14 @@ def test_totp_generator_and_bot_credentials_flow(monkeypatch):
         assert not (pdir / "lockfile").exists()
         assert (pdir / ".dl_auth_email").exists()
 
+    # Smart Guest-First Check: do NOT invoke credentials if guest Ask to join succeeded
+    from app.services.meet_runner import should_attempt_credential_fallback
+
+    assert should_attempt_credential_fallback(True, False, "https://meet.google.com/abc-defg-hij", True) is False
+    assert should_attempt_credential_fallback(False, True, "https://meet.google.com/abc-defg-hij", True) is True
+    assert should_attempt_credential_fallback(False, False, "https://accounts.google.com/v3/signin", True) is True
+    assert should_attempt_credential_fallback(False, True, "https://accounts.google.com/v3/signin", False) is False
+
 
 def test_tab_audio_skip_browser_and_audio_chunk_transcription(client, db_session, registered_user):
     import io
