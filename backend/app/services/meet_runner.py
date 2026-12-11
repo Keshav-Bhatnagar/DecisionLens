@@ -215,12 +215,24 @@ def _format_prejoin_failure_note(
     )
 
 
+def _cleanup_stale_profile_locks(profile_dir: Path) -> None:
+    """Remove stale Chromium lockfiles left behind by crashed processes or container restarts."""
+    for name in ("SingletonLock", "SingletonCookie", "SingletonSocket", "lockfile"):
+        lock_path = profile_dir / name
+        try:
+            if lock_path.is_symlink() or lock_path.exists():
+                lock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def _attempt_google_account_signin(
     page,
     email: str,
     password: str,
     totp_secret: str = "",
     continue_url: str = "",
+    status_cb=None,
 ) -> tuple[bool, str]:
     """
     Attempt automated sign-in into accounts.google.com using dedicated Bot Gmail env credentials.
@@ -240,9 +252,11 @@ def _attempt_google_account_signin(
                 page.wait_for_timeout(2000)
 
         if "accounts.google.com" not in (page.url or "").lower() and continue_url:
+            if status_cb:
+                status_cb("connecting", "Opening Google account login...")
             login_url = f"https://accounts.google.com/ServiceLogin?continue={quote(continue_url, safe='')}"
-            page.goto(login_url, wait_until="domcontentloaded", timeout=20000)
-            page.wait_for_timeout(1500)
+            page.goto(login_url, wait_until="domcontentloaded", timeout=15000)
+            page.wait_for_timeout(600)
 
         if "accounts.google.com" not in (page.url or "").lower():
             return False, ""
@@ -253,17 +267,19 @@ def _attempt_google_account_signin(
             listed_acct = page.locator(f"[data-identifier='{email}']").first
             if listed_acct.count() > 0 and listed_acct.is_visible():
                 listed_acct.click()
-                page.wait_for_timeout(1200)
+                page.wait_for_timeout(600)
             else:
                 use_another = page.locator("text=/Use another account|Add another account/i").first
                 if use_another.count() > 0 and use_another.is_visible():
                     use_another.click()
-                    page.wait_for_timeout(1200)
+                    page.wait_for_timeout(600)
 
         # Step 1: Email entry (when email input is visible; skip directly to password if account tile selected)
         pwd_input = page.locator("input[type='password'], input[name='Passwd']").first
         if pwd_input.count() == 0 or not pwd_input.is_visible():
-            email_input.wait_for(state="visible", timeout=8000)
+            if status_cb:
+                status_cb("connecting", "Submitting bot email...")
+            email_input.wait_for(state="visible", timeout=6000)
             email_input.fill(email)
             next_btn = page.locator("#identifierNext button, #identifierNext, button:has-text('Next')").first
             next_btn.click()
@@ -273,17 +289,19 @@ def _attempt_google_account_signin(
             "text=/browser or app may not be secure|Type the text you hear|Verify it's you|CAPTCHA/i"
         ).first
 
-        deadline = time.monotonic() + 10.0
+        deadline = time.monotonic() + 8.0
         while time.monotonic() < deadline:
             if pwd_input.count() > 0 and pwd_input.is_visible():
                 break
             if challenge_loc.count() > 0 and challenge_loc.is_visible():
                 return False, "Google anti-bot/security challenge blocked login."
-            time.sleep(0.5)
+            time.sleep(0.25)
 
         if pwd_input.count() == 0 or not pwd_input.is_visible():
             return False, "Google did not display password field (security verification or unknown email)."
 
+        if status_cb:
+            status_cb("connecting", "Submitting bot password...")
         pwd_input.fill(password)
         pwd_next = page.locator("#passwordNext button, #passwordNext, button:has-text('Next')").first
         pwd_next.click()
@@ -301,7 +319,7 @@ def _attempt_google_account_signin(
             "Confirm",
         )
         totp_submitted = False
-        auth_deadline = time.monotonic() + 25.0
+        auth_deadline = time.monotonic() + 20.0
         while time.monotonic() < auth_deadline:
             cur_url = (page.url or "").lower()
             if "meet.google.com" in cur_url and "accounts.google.com" not in cur_url:
@@ -318,12 +336,14 @@ def _attempt_google_account_signin(
             if not totp_submitted and totp_input.count() > 0 and totp_input.is_visible():
                 if not totp_secret:
                     return False, "Google requested Authenticator 6-digit code (set MEET_BOT_TOTP_SECRET)."
+                if status_cb:
+                    status_cb("connecting", "Submitting 2FA Authenticator code...")
                 totp_input.fill(generate_totp_code(totp_secret))
                 totp_next = page.locator("#totpNext button, #totpNext, button:has-text('Next')").first
                 if totp_next.count() > 0:
                     totp_next.click()
                     totp_submitted = True
-                    time.sleep(1.5)
+                    time.sleep(0.8)
                     continue
 
             phone_challenge = page.locator(
@@ -333,11 +353,11 @@ def _attempt_google_account_signin(
                 if totp_secret and page.locator("button:has-text('Try another way')").count() > 0 and not totp_submitted:
                     try:
                         page.locator("button:has-text('Try another way')").first.click()
-                        time.sleep(1.0)
+                        time.sleep(0.6)
                         auth_app_opt = page.locator("text=/Authenticator|verification code/i").first
                         if auth_app_opt.count() > 0 and auth_app_opt.is_visible():
                             auth_app_opt.click()
-                            time.sleep(1.0)
+                            time.sleep(0.6)
                             continue
                     except Exception:
                         pass
@@ -353,14 +373,14 @@ def _attempt_google_account_signin(
                     if btn.count() > 0 and btn.is_visible():
                         btn.click()
                         dismissed_onboarding = True
-                        time.sleep(1.0)
+                        time.sleep(0.6)
                         break
                 except Exception:
                     pass
             if dismissed_onboarding:
                 continue
 
-            time.sleep(0.7)
+            time.sleep(0.35)
 
         if "meet.google.com" in (page.url or "").lower() and "accounts.google.com" not in (page.url or "").lower():
             return True, ""
@@ -456,9 +476,9 @@ def _click_meet_prejoin_prompts(page, bot_name: str, timeout_sec: float = 15.0) 
         except Exception:
             pass
 
-        time.sleep(1.2)
+        time.sleep(0.5)
 
-    sign_in_btn = page.locator("a:has-text('Sign in'), button:has-text('Sign in')").first
+    sign_in_btn = page.locator("a:has-text('Sign in'), button:has-text('Sign in'), [role='button']:has-text('Sign in')").first
     blocked = False
     try:
         blocked = sign_in_btn.count() > 0 and sign_in_btn.is_visible()
@@ -1434,6 +1454,7 @@ class MeetBotRunner:
             with profile_ctx as raw_profile_dir, sync_playwright() as p:
                 profile_dir = Path(raw_profile_dir)
                 profile_dir.mkdir(parents=True, exist_ok=True)
+                _cleanup_stale_profile_locks(profile_dir)
                 launch_args = [
                     "--use-fake-ui-for-media-stream",
                     "--use-fake-device-for-media-stream",
@@ -1445,29 +1466,30 @@ class MeetBotRunner:
                     "--disable-gpu",
                     "--disable-extensions",
                     "--disable-background-networking",
+                    "--disable-background-timer-throttling",
+                    "--disable-renderer-backgrounding",
                     "--disable-sync",
+                    "--password-store=basic",
                     "--no-first-run",
                     "--no-default-browser-check",
                 ]
                 context_kwargs = {
                     "user_data_dir": str(profile_dir),
                     "headless": self.headless,
+                    "timeout": 20000,
                     "viewport": {"width": 1280, "height": 800},
                     "locale": "en-US",
                     "args": launch_args,
                     "permissions": ["microphone", "camera"],
                 }
+                if sys.platform.startswith("linux"):
+                    context_kwargs["env"] = {
+                        **os.environ,
+                        "DBUS_SESSION_BUS_ADDRESS": "disabled:",
+                    }
                 if self.headless:
                     context_kwargs["user_agent"] = _build_headless_user_agent()
-                    context_kwargs["channel"] = "chromium"
-                try:
-                    context = p.chromium.launch_persistent_context(**context_kwargs)
-                except Exception as channel_exc:
-                    if context_kwargs.pop("channel", None):
-                        logger.debug("Falling back from chromium channel: %s", channel_exc)
-                        context = p.chromium.launch_persistent_context(**context_kwargs)
-                    else:
-                        raise
+                context = p.chromium.launch_persistent_context(**context_kwargs)
                 if loaded_cookies:
                     try:
                         context.add_cookies(loaded_cookies)
@@ -1475,6 +1497,7 @@ class MeetBotRunner:
                     except Exception as cookie_exc:
                         logger.warning("Failed to load Meet bot cookies: %s", cookie_exc)
                 auth_marker_file = profile_dir / ".dl_auth_email"
+                should_direct_login = False
                 if has_credentials and not use_guest_temp:
                     recorded_email = ""
                     try:
@@ -1488,6 +1511,7 @@ class MeetBotRunner:
                             context.clear_cookies()
                         except Exception as clr_exc:
                             logger.debug("Could not clear old cookies: %s", clr_exc)
+                        should_direct_login = not bool(loaded_cookies)
                 try:
                     page = context.pages[0] if context.pages else context.new_page()
                     page.on(
@@ -1513,21 +1537,30 @@ class MeetBotRunner:
                         ),
                     )
 
-                    self._update_status("connecting", "Navigating to Google Meet...")
+                    initial_url = (
+                        f"https://accounts.google.com/ServiceLogin?continue={quote(self.meet_url, safe='')}"
+                        if should_direct_login
+                        else self.meet_url
+                    )
+                    self._update_status(
+                        "connecting",
+                        "Opening Google account login..." if should_direct_login else "Navigating to Google Meet...",
+                    )
                     try:
-                        page.goto(self.meet_url, wait_until="domcontentloaded", timeout=20000)
+                        page.goto(initial_url, wait_until="domcontentloaded", timeout=15000)
                     except Exception as goto_exc:
                         if "Timeout" in str(goto_exc):
                             logger.warning("Meet goto domcontentloaded timed out, switching to commit: %s", goto_exc)
-                            page.goto(self.meet_url, wait_until="commit", timeout=25000)
+                            page.goto(initial_url, wait_until="commit", timeout=18000)
                         else:
                             raise
-                    try:
-                        page.locator(
-                            "button:has-text('Ask to join'), button:has-text('Join now'), button:has-text('Continue without microphone and camera'), input[aria-label*='name' i], a:has-text('Sign in'), button:has-text('Sign in')"
-                        ).first.wait_for(state="visible", timeout=20000)
-                    except Exception:
-                        time.sleep(3)
+                    if not should_direct_login:
+                        try:
+                            page.locator(
+                                "button:has-text('Ask to join'), button:has-text('Join now'), button:has-text('Continue without microphone and camera'), input[aria-label*='name' i], a:has-text('Sign in'), button:has-text('Sign in')"
+                            ).first.wait_for(state="visible", timeout=8000)
+                        except Exception:
+                            time.sleep(0.8)
 
                     joined_clicked = False
                     guest_blocked = False
@@ -1535,10 +1568,10 @@ class MeetBotRunner:
                     auth_detail = ""
 
                     # When dedicated .env credentials are configured and browser is not yet authenticated
-                    # (Sign in button visible, guest name prompt visible, or redirected to accounts.google.com),
+                    # (direct login, Sign in button visible, guest name prompt visible, or redirected to accounts.google.com),
                     # authenticate using .env credentials BEFORE joining as a guest.
                     if has_credentials:
-                        needs_signin = "accounts.google.com" in (page.url or "").lower()
+                        needs_signin = should_direct_login or ("accounts.google.com" in (page.url or "").lower())
                         if not needs_signin:
                             try:
                                 needs_signin = (
@@ -1559,6 +1592,7 @@ class MeetBotRunner:
                                 password=bot_password,
                                 totp_secret=bot_totp,
                                 continue_url=self.meet_url,
+                                status_cb=self._update_status,
                             )
                             if signed_ok:
                                 try:
@@ -1566,14 +1600,14 @@ class MeetBotRunner:
                                 except OSError:
                                     pass
                                 if self.meet_url.split("?")[0] not in (page.url or ""):
-                                    page.goto(self.meet_url, wait_until="domcontentloaded", timeout=20000)
-                                    time.sleep(2.0)
+                                    page.goto(self.meet_url, wait_until="domcontentloaded", timeout=15000)
+                                    time.sleep(1.0)
 
                     if not auth_detail:
                         joined_clicked, guest_blocked, join_label = _click_meet_prejoin_prompts(
                             page=page,
                             bot_name=self.bot_name,
-                            timeout_sec=15.0 if self.headless else 8.0,
+                            timeout_sec=10.0 if self.headless else 6.0,
                         )
                         if (
                             not joined_clicked
@@ -1590,6 +1624,7 @@ class MeetBotRunner:
                                 password=bot_password,
                                 totp_secret=bot_totp,
                                 continue_url=self.meet_url,
+                                status_cb=self._update_status,
                             )
                             if signed_ok:
                                 try:
@@ -1597,12 +1632,12 @@ class MeetBotRunner:
                                 except OSError:
                                     pass
                                 if self.meet_url.split("?")[0] not in (page.url or ""):
-                                    page.goto(self.meet_url, wait_until="domcontentloaded", timeout=20000)
-                                    time.sleep(2.0)
+                                    page.goto(self.meet_url, wait_until="domcontentloaded", timeout=15000)
+                                    time.sleep(1.0)
                                 joined_clicked, guest_blocked, join_label = _click_meet_prejoin_prompts(
                                     page=page,
                                     bot_name=self.bot_name,
-                                    timeout_sec=12.0,
+                                    timeout_sec=9.0,
                                 )
 
                     if joined_clicked:

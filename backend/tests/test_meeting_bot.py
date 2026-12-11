@@ -559,6 +559,21 @@ def test_totp_generator_and_bot_credentials_flow(monkeypatch):
     assert ok_onb is True
     assert msg_onb == ""
 
+    # Verify stale Chromium lockfiles are unlinked safely without deleting session state
+    from app.services.meet_runner import _cleanup_stale_profile_locks
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as tmpd:
+        pdir = Path(tmpd)
+        (pdir / "SingletonLock").write_text("stale", encoding="utf-8")
+        (pdir / "lockfile").write_text("stale", encoding="utf-8")
+        (pdir / ".dl_auth_email").write_text("bot@example.com", encoding="utf-8")
+        _cleanup_stale_profile_locks(pdir)
+        assert not (pdir / "SingletonLock").exists()
+        assert not (pdir / "lockfile").exists()
+        assert (pdir / ".dl_auth_email").exists()
+
 
 def test_tab_audio_skip_browser_and_audio_chunk_transcription(client, db_session, registered_user):
     import io
