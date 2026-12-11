@@ -897,14 +897,63 @@ WEBRTC_AUDIO_HOOK_JS = """
       }
       sinkAudio.play().catch(() => {});
 
+      let usedScriptProc = false;
       try {
         if (AudioCtx) {
           if (!ctx) ctx = new AudioCtx();
           if (ctx.state === 'suspended') ctx.resume().catch(() => {});
           const srcNode = ctx.createMediaStreamSource(stream);
-          srcNode.connect(ctx.destination);
+          if (typeof ctx.createScriptProcessor === 'function') {
+            const proc = ctx.createScriptProcessor(4096, 1, 1);
+            let pcmAcc = [];
+            let pcmCount = 0;
+            const inRate = ctx.sampleRate || 48000;
+            const step = inRate / 16000;
+            proc.onaudioprocess = (ev) => {
+              try {
+                const input = ev.inputBuffer.getChannelData(0);
+                if (!input || input.length === 0) return;
+                pcmAcc.push(new Float32Array(input));
+                pcmCount += input.length;
+                if (pcmCount >= inRate * 3) {
+                  const totalOut = Math.floor(pcmCount / step);
+                  const outI16 = new Int16Array(totalOut);
+                  let flat = new Float32Array(pcmCount);
+                  let off = 0;
+                  for (const arr of pcmAcc) {
+                    flat.set(arr, off);
+                    off += arr.length;
+                  }
+                  pcmAcc = [];
+                  pcmCount = 0;
+                  let sumSq = 0;
+                  for (let i = 0; i < totalOut; i++) {
+                    const s = Math.max(-1, Math.min(1, flat[Math.floor(i * step)] || 0));
+                    sumSq += s * s;
+                    outI16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+                  }
+                  const rms = Math.sqrt(sumSq / Math.max(1, totalOut));
+                  window.__dlDiag.framesRead += 1;
+                  window.__dlDiag.pcmChunks += 1;
+                  if (rms > window.__dlDiag.lastRms) window.__dlDiag.lastRms = rms;
+                  if (rms >= 0.0005 && typeof window.__dl_onPcmChunk === 'function') {
+                    const u8 = new Uint8Array(outI16.buffer);
+                    window.__dl_onPcmChunk(uint8ToB64(u8), detectActiveMeetSpeaker());
+                  }
+                }
+              } catch (_) {}
+            };
+            srcNode.connect(proc);
+            proc.connect(ctx.destination);
+            usedScriptProc = true;
+          } else {
+            srcNode.connect(ctx.destination);
+          }
         }
       } catch (_) {}
+      if (usedScriptProc) {
+        return;
+      }
 
       const rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       let trackWebmHeader = null;
@@ -1509,6 +1558,30 @@ class MeetBotRunner:
                 except Exception:
                     pass
 
+    def _enqueue_pcm_b64(
+        self,
+        b64_pcm16: str,
+        speaker: str = "Meeting Audio",
+    ) -> None:
+        import numpy as np
+
+        try:
+            raw = base64.b64decode(b64_pcm16)
+            if len(raw) < 3200:
+                return
+            audio_float32 = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+            self._last_bytes = len(raw)
+            if len(raw) > self._max_bytes:
+                self._max_bytes = len(raw)
+            self._last_webrtc_audio_at = time.monotonic()
+            threading.Thread(
+                target=self._ingest_pcm_audio,
+                args=(audio_float32, speaker, "WebRTC-PCM", False),
+                daemon=True,
+            ).start()
+        except Exception as exc:
+            logger.debug("PCM chunk ingest error: %s", exc)
+
     def _enqueue_webrtc_chunk(
         self,
         b64_webm: str,
@@ -1804,6 +1877,10 @@ class MeetBotRunner:
                             args=(note, bool(inc)),
                             daemon=True,
                         ).start(),
+                    )
+                    page.expose_function(
+                        "__dl_onPcmChunk",
+                        lambda b64, speaker="Meeting Audio": self._enqueue_pcm_b64(b64, speaker),
                     )
                     page.expose_function(
                         "__dl_onWebmChunk",
