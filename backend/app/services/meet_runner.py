@@ -915,7 +915,7 @@ WEBRTC_AUDIO_HOOK_JS = """
                 if (!input || input.length === 0) return;
                 pcmAcc.push(new Float32Array(input));
                 pcmCount += input.length;
-                if pcmCount >= inRate:
+                if (pcmCount >= inRate) {
                   const chunksToFlush = pcmAcc;
                   const totalIn = pcmCount;
                   pcmAcc = [];
