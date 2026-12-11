@@ -920,7 +920,7 @@ WEBRTC_AUDIO_HOOK_JS = """
                   const totalIn = pcmCount;
                   pcmAcc = [];
                   pcmCount = 0;
-                  setTimeout(() => {
+                  setTimeout(async () => {
                     try {
                       const totalOut = Math.floor(totalIn / step);
                       const outI16 = new Int16Array(totalOut);
@@ -942,9 +942,11 @@ WEBRTC_AUDIO_HOOK_JS = """
                       if (rms > window.__dlDiag.lastRms) window.__dlDiag.lastRms = rms;
                       if (rms >= 0.0005 && typeof window.__dl_onPcmChunk === 'function') {
                         const u8 = new Uint8Array(outI16.buffer);
-                        window.__dl_onPcmChunk(uint8ToB64(u8), detectActiveMeetSpeaker());
+                        await window.__dl_onPcmChunk(uint8ToB64(u8), detectActiveMeetSpeaker());
                       }
-                    } catch (_) {}
+                    } catch (err) {
+                      window.__dlDiag.lastError = String(err).slice(0, 80);
+                    }
                   }, 0);
                 }
               } catch (_) {}
@@ -1586,6 +1588,7 @@ class MeetBotRunner:
                 daemon=True,
             ).start()
         except Exception as exc:
+            self._last_err = f"pcm_enq: {str(exc)[:60]}"
             logger.debug("PCM chunk ingest error: %s", exc)
 
     def _enqueue_webrtc_chunk(
