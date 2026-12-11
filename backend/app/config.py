@@ -100,6 +100,7 @@ class Settings(BaseSettings):
     meet_bot_email: str = ""
     meet_bot_password: str = ""
     meet_bot_totp_secret: str = ""
+    meet_bot_relay_token: str = ""
 
     # OAuth Identity Providers (Google, GitHub, Microsoft)
     google_client_id: str = ""

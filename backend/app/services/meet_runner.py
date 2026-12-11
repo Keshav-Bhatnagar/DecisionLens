@@ -967,12 +967,20 @@ class MeetBotRunner:
         bot_name: str = "DecisionLens Bot",
         language: str = "en",
         headless: bool = False,
+        event_sink=None,
+        profile_dir: Optional[Path] = None,
+        prefer_chrome_channel: bool = False,
+        skip_env_cookies: bool = False,
     ):
         self.session_id = session_id
         self.meet_url = meet_url
         self.bot_name = bot_name
         self.language = language if language in ("en", "hi") else "en"
         self.headless = headless
+        self.event_sink = event_sink
+        self.profile_dir = profile_dir
+        self.prefer_chrome_channel = prefer_chrome_channel
+        self.skip_env_cookies = skip_env_cookies
         self.stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._tx_lock = threading.Lock()
@@ -1081,6 +1089,14 @@ class MeetBotRunner:
             logger.debug("Meet leaving chat announcement skipped (session=%s): %s", self.session_id, exc)
 
     def _update_status(self, new_status: str, note: Optional[str] = None) -> None:
+        if self.event_sink is not None:
+            try:
+                if self.event_sink.update_status(new_status, note):
+                    self.stop()
+            except Exception as exc:
+                logger.warning("Remote sink status update failed for session=%s: %s", self.session_id, exc)
+            return
+
         db = SessionLocal()
         try:
             sess = db.get(GoogleMeetBotSession, self.session_id)
@@ -1097,6 +1113,15 @@ class MeetBotRunner:
             db.close()
 
     def _record_progress(self, note: str, increment_chunk: bool = False) -> None:
+        if self.event_sink is not None:
+            try:
+                pending, buffered = self.get_pending_stats()
+                if self.event_sink.record_progress(note, increment_chunk, pending, buffered):
+                    self.stop()
+            except Exception as exc:
+                logger.debug("Remote sink progress update failed for session=%s: %s", self.session_id, exc)
+            return
+
         db = SessionLocal()
         try:
             sess = db.get(GoogleMeetBotSession, self.session_id)
@@ -1109,6 +1134,60 @@ class MeetBotRunner:
                 db.commit()
         except Exception as exc:
             logger.debug("Progress update failed for session=%s: %s", self.session_id, exc)
+        finally:
+            db.close()
+
+    def _emit_transcript_chunk(
+        self,
+        clean_text: str,
+        speaker: str,
+        allow_completed: bool,
+        progress_note: Optional[str] = None,
+        increment_on_sink: bool = False,
+    ) -> None:
+        """Persist finalized speech text to local DB or stream cleanly to remote relay sink."""
+        spk = (speaker or "Meeting Audio").strip() or "Meeting Audio"
+        if self.event_sink is not None:
+            try:
+                if self.event_sink.ingest_transcript(
+                    clean_text,
+                    spk,
+                    allow_completed=allow_completed,
+                    increment_chunk=increment_on_sink,
+                ):
+                    self.stop()
+            except Exception as exc:
+                logger.warning("Remote sink transcript push failed for session=%s: %s", self.session_id, exc)
+            return
+
+        db = SessionLocal()
+        try:
+            sess = db.get(GoogleMeetBotSession, self.session_id)
+            if sess and (allow_completed or sess.status not in ("completed", "failed")):
+                ingest_speech_chunk(
+                    db=db,
+                    session=sess,
+                    text=clean_text,
+                    speaker=spk,
+                )
+                if progress_note:
+                    self._record_progress(progress_note, increment_chunk=increment_on_sink)
+        finally:
+            db.close()
+
+    def _is_remotely_stopped(self) -> bool:
+        """Check whether the server session ended/failed (e.g. user clicked End Call & Analyze)."""
+        if self.event_sink is not None:
+            try:
+                pending, buffered = self.get_pending_stats()
+                return bool(self.event_sink.should_stop(pending, buffered))
+            except Exception:
+                return False
+
+        db = SessionLocal()
+        try:
+            sess = db.get(GoogleMeetBotSession, self.session_id)
+            return bool(not sess or sess.status in ("completed", "failed"))
         finally:
             db.close()
 
@@ -1149,19 +1228,13 @@ class MeetBotRunner:
             f"[MeetBot] session={self.session_id} src=AzureSTT speaker={spk_name!r} -> {clean[:120]!r}",
             flush=True,
         )
-        db = SessionLocal()
-        try:
-            sess = db.get(GoogleMeetBotSession, self.session_id)
-            if sess and (allow_completed or sess.status not in ("completed", "failed")):
-                ingest_speech_chunk(
-                    db=db,
-                    session=sess,
-                    text=clean,
-                    speaker=spk_name,
-                )
-                self._record_progress(f"Azure STT: {clean[:60]}...", increment_chunk=True)
-        finally:
-            db.close()
+        self._emit_transcript_chunk(
+            clean_text=clean,
+            speaker=spk_name,
+            allow_completed=allow_completed,
+            progress_note=f"Azure STT: {clean[:60]}...",
+            increment_on_sink=True,
+        )
 
     def _get_azure_stream(self) -> Optional[AzureStreamingTranscriber]:
         """Lazily initialize Azure AI Speech continuous stream when configured."""
@@ -1242,19 +1315,13 @@ class MeetBotRunner:
         )
         noise_markers = {"[no audible speech]", "(no audible speech)", "[silence]", "(silence)"}
         if clean and clean.lower() not in noise_markers:
-            db = SessionLocal()
-            try:
-                sess = db.get(GoogleMeetBotSession, self.session_id)
-                if sess and (allow_completed or sess.status not in ("completed", "failed")):
-                    ingest_speech_chunk(
-                        db=db,
-                        session=sess,
-                        text=clean,
-                        speaker=(speaker or "Meeting Audio").strip(),
-                    )
-                    self._record_progress(f"Transcribed live speech ({len(clean)} chars)...")
-            finally:
-                db.close()
+            self._emit_transcript_chunk(
+                clean_text=clean,
+                speaker=speaker,
+                allow_completed=allow_completed,
+                progress_note=f"Transcribed live speech ({len(clean)} chars)...",
+                increment_on_sink=False,
+            )
 
     def _loopback_capture_loop(self) -> None:
         """Fallback Windows WASAPI speaker loopback capture when WebRTC tracks carry zero audio energy."""
@@ -1532,16 +1599,22 @@ class MeetBotRunner:
             self._update_status("failed", "Playwright not installed on backend.")
             return
 
-        loaded_cookies = _load_meet_bot_cookies()
+        loaded_cookies = [] if self.skip_env_cookies else _load_meet_bot_cookies()
         bot_email, bot_password, bot_totp = _load_meet_bot_credentials()
         has_credentials = bool(bot_email and bot_password)
-        use_guest_temp = self.headless and not loaded_cookies and not has_credentials
-
-        profile_ctx = (
-            tempfile.TemporaryDirectory(prefix="meet_bot_guest_")
-            if use_guest_temp
-            else contextlib.nullcontext(settings.storage_path / "meet_bot_profile")
+        use_guest_temp = (
+            self.headless
+            and self.profile_dir is None
+            and not loaded_cookies
+            and not has_credentials
         )
+
+        if self.profile_dir is not None:
+            profile_ctx = contextlib.nullcontext(self.profile_dir)
+        elif use_guest_temp:
+            profile_ctx = tempfile.TemporaryDirectory(prefix="meet_bot_guest_")
+        else:
+            profile_ctx = contextlib.nullcontext(settings.storage_path / "meet_bot_profile")
 
         self._update_status("connecting", "Launching browser to join Google Meet...")
 
@@ -1585,16 +1658,22 @@ class MeetBotRunner:
                     }
                 if self.headless:
                     context_kwargs["user_agent"] = _build_headless_user_agent()
-                context = p.chromium.launch_persistent_context(**context_kwargs)
+                if self.prefer_chrome_channel and not self.headless:
+                    try:
+                        context = p.chromium.launch_persistent_context(**context_kwargs, channel="chrome")
+                    except Exception:
+                        context = p.chromium.launch_persistent_context(**context_kwargs)
+                else:
+                    context = p.chromium.launch_persistent_context(**context_kwargs)
                 auth_marker_file = profile_dir / ".dl_auth_email"
                 recorded_email = ""
-                if not loaded_cookies and has_credentials and not use_guest_temp:
+                if not loaded_cookies and not self.skip_env_cookies and has_credentials and not use_guest_temp:
                     try:
                         if auth_marker_file.exists():
                             recorded_email = auth_marker_file.read_text(encoding="utf-8").strip().lower()
                     except OSError:
                         pass
-                if _should_clear_profile_cookies(
+                if not self.skip_env_cookies and _should_clear_profile_cookies(
                     loaded_cookies=loaded_cookies,
                     has_credentials=has_credentials,
                     use_guest_temp=use_guest_temp,
@@ -1857,14 +1936,9 @@ class MeetBotRunner:
                         except Exception:
                             pass
 
-                        # Check if user ended session in DB
-                        db = SessionLocal()
-                        try:
-                            sess = db.get(GoogleMeetBotSession, self.session_id)
-                            if not sess or sess.status in ("completed", "failed"):
-                                break
-                        finally:
-                            db.close()
+                        # Check if user ended session in DB (or via remote relay heartbeat)
+                        if self._is_remotely_stopped():
+                            break
 
                     # Announce leaving in Meet chat if still in call, then flush final audio
                     if was_in_call and not page.is_closed():

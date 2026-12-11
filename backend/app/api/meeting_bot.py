@@ -1,21 +1,31 @@
+import hmac
 import logging
+import os
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.auth import get_current_user, verify_decision_access
+from app.config import settings
 from app.database import get_db
-from app.models import Decision, GoogleMeetBotSession, MeetingPrivateInput, User
+from app.models import BotJob, Decision, GoogleMeetBotSession, MeetingPrivateInput, User
 from app.schemas import (
     BotFinishAndAnalyzeResponse,
     GoogleMeetBotSessionResponse,
     GoogleMeetJoinRequest,
     GoogleMeetSpeechStreamRequest,
+    MeetRelayClaimRequest,
+    MeetRelayClaimResponse,
+    MeetRelayEventRequest,
+    MeetRelayEventResponse,
+    MeetRelayJobPayload,
+    MeetRelayStatusResponse,
     PrivateChatMessageCreate,
     PrivateChatMessageResponse,
     PublicBotInviteInfo,
@@ -33,10 +43,40 @@ from app.services.meet_runner import (
     start_meet_bot_background,
     stop_meet_bot,
 )
+from app.worker import (
+    claim_next_bot_job,
+    enqueue_bot_job,
+    get_active_relay_workers,
+    is_relay_worker_online,
+    mark_relay_worker_seen,
+)
 
 logger = logging.getLogger("decisionlens.api.meeting_bot")
 
 router = APIRouter(tags=["Google Meet Bot & Private Chat"])
+
+
+def _resolved_relay_token() -> str:
+    return (
+        os.environ.get("MEET_BOT_RELAY_TOKEN", "").strip()
+        or (getattr(settings, "meet_bot_relay_token", "") or "").strip()
+    )
+
+
+def _require_meet_relay_token(x_meet_relay_token: Optional[str]) -> str:
+    expected = _resolved_relay_token()
+    if not expected:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="MEET_BOT_RELAY_TOKEN is not configured on this server.",
+        )
+    provided = (x_meet_relay_token or "").strip()
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid or missing X-Meet-Relay-Token.",
+        )
+    return expected
 
 
 def _to_session_response(
@@ -53,6 +93,14 @@ def _to_session_response(
 
     meta = session.metadata_json or {}
     pending_chunks, buffered_seconds = get_runner_pending_stats(session.id)
+    if (
+        pending_chunks == 0
+        and buffered_seconds == 0
+        and session.status in ("connecting", "active", "transcribing")
+    ):
+        pending_chunks = int(meta.get("relay_pending_chunks") or 0)
+        buffered_seconds = int(meta.get("relay_buffered_seconds") or 0)
+
     bot_email, _, _ = _load_meet_bot_credentials()
     return GoogleMeetBotSessionResponse(
         id=session.id,
@@ -76,6 +124,7 @@ def _to_session_response(
         audio_chunks_received=int(meta.get("audio_chunks_received") or 0),
         pending_chunks=pending_chunks,
         buffered_seconds=buffered_seconds,
+        relay_worker_online=is_relay_worker_online(),
         created_at=session.created_at,
         updated_at=session.updated_at,
     )
@@ -131,6 +180,23 @@ def join_google_meet(
         flag_modified(session, "metadata_json")
         db.commit()
         db.refresh(session)
+    elif is_relay_worker_online():
+        enqueue_bot_job(
+            db=db,
+            session_id=session.id,
+            meet_url=session.meet_url,
+            bot_name=session.bot_name,
+            language=session.language,
+        )
+        meta = dict(session.metadata_json or {})
+        meta["runner_note"] = "Dispatched to Local PC Relay Worker (residential IP) — opening Chrome..."
+        meta["relay_pending_chunks"] = 0
+        meta["relay_buffered_seconds"] = 0
+        session.status = "connecting"
+        session.metadata_json = meta
+        flag_modified(session, "metadata_json")
+        db.commit()
+        db.refresh(session)
     else:
         start_meet_bot_background(
             session_id=session.id,
@@ -140,6 +206,29 @@ def join_google_meet(
         )
 
     return _to_session_response(session, db)
+
+
+@router.get(
+    "/decisions/{decision_id}/bot/relay-status",
+    response_model=MeetRelayStatusResponse,
+    summary="Check whether a local PC Meet bot relay worker is online",
+)
+def get_decision_bot_relay_status(
+    decision_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    decision = db.get(Decision, decision_id)
+    if not decision:
+        raise HTTPException(status_code=404, detail="Decision not found")
+    verify_decision_access(db, decision, current_user)
+    workers = get_active_relay_workers()
+    return MeetRelayStatusResponse(
+        relay_configured=bool(_resolved_relay_token()),
+        relay_worker_online=len(workers) > 0,
+        active_workers=len(workers),
+        worker_ids=workers,
+    )
 
 
 @router.get(
@@ -416,6 +505,136 @@ def get_private_chat_messages(
     ]
 
 
+# =========================================================================
+# Split-Worker HTTPS Relay Endpoints (Authenticated via X-Meet-Relay-Token)
+# =========================================================================
+
+
+@router.post(
+    "/bot/relay/claim",
+    response_model=MeetRelayClaimResponse,
+    summary="Heartbeat from a residential Meet relay worker and claim the next queued BotJob",
+)
+def relay_claim_bot_job(
+    req: MeetRelayClaimRequest,
+    x_meet_relay_token: Optional[str] = Header(None, alias="X-Meet-Relay-Token"),
+    db: Session = Depends(get_db),
+):
+    _require_meet_relay_token(x_meet_relay_token)
+    mark_relay_worker_seen(req.worker_id)
+
+    for _ in range(3):
+        job = claim_next_bot_job(db, worker_id=req.worker_id, max_age_seconds=300)
+        if not job:
+            return MeetRelayClaimResponse(job=None)
+
+        session = db.get(GoogleMeetBotSession, job.session_id)
+        if not session or session.status in ("completed", "failed"):
+            job.status = "completed"
+            job.completed_at = datetime.now(timezone.utc)
+            db.commit()
+            continue
+
+        return MeetRelayClaimResponse(
+            job=MeetRelayJobPayload(
+                job_id=job.id,
+                session_id=session.id,
+                decision_id=session.decision_id,
+                meet_url=job.meet_url,
+                bot_name=job.bot_name,
+                language=job.language,
+            )
+        )
+    return MeetRelayClaimResponse(job=None)
+
+
+@router.post(
+    "/bot/relay/jobs/{job_id}/event",
+    response_model=MeetRelayEventResponse,
+    summary="Receive status, heartbeat, or transcribed speech chunks from a residential relay worker",
+)
+def relay_report_job_event(
+    job_id: int,
+    req: MeetRelayEventRequest,
+    x_meet_relay_token: Optional[str] = Header(None, alias="X-Meet-Relay-Token"),
+    db: Session = Depends(get_db),
+):
+    _require_meet_relay_token(x_meet_relay_token)
+    mark_relay_worker_seen(req.worker_id)
+
+    job = db.get(BotJob, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Bot job not found")
+    if job.worker_id and job.worker_id != req.worker_id:
+        raise HTTPException(status_code=403, detail="Bot job is locked by another worker.")
+
+    session = db.get(GoogleMeetBotSession, job.session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Bot session not found")
+
+    meta = dict(session.metadata_json or {})
+    meta["relay_worker_id"] = req.worker_id
+    if req.pending_chunks is not None:
+        meta["relay_pending_chunks"] = max(0, int(req.pending_chunks))
+    if req.buffered_seconds is not None:
+        meta["relay_buffered_seconds"] = max(0, int(req.buffered_seconds))
+
+    allowed_statuses = {"connecting", "active", "transcribing", "completed", "failed"}
+    if req.event_type == "status":
+        if req.status in allowed_statuses and session.status != "completed":
+            session.status = req.status
+        if req.note and session.status != "completed":
+            meta["runner_note"] = req.note
+        if req.status in ("completed", "failed"):
+            meta["relay_pending_chunks"] = 0
+            meta["relay_buffered_seconds"] = 0
+    elif req.event_type == "progress":
+        if session.status not in ("completed", "failed"):
+            if req.note:
+                meta["runner_note"] = req.note
+            if req.increment_chunk:
+                meta["audio_chunks_received"] = int(meta.get("audio_chunks_received") or 0) + 1
+    elif req.event_type == "transcript":
+        clean_text = (req.text or "").strip()
+        if clean_text and (req.allow_completed or session.status not in ("completed", "failed")):
+            if req.increment_chunk:
+                meta["audio_chunks_received"] = int(meta.get("audio_chunks_received") or 0) + 1
+            session.metadata_json = meta
+            flag_modified(session, "metadata_json")
+            db.commit()
+            session = ingest_speech_chunk(
+                db=db,
+                session=session,
+                text=clean_text,
+                speaker=(req.speaker or "Meeting Audio").strip() or "Meeting Audio",
+            )
+            return MeetRelayEventResponse(
+                ok=True,
+                should_stop=session.status in ("completed", "failed"),
+                session_status=session.status,
+            )
+    elif req.event_type in ("complete", "failed"):
+        job.status = "completed" if req.event_type == "complete" else "failed"
+        job.completed_at = datetime.now(timezone.utc)
+        if req.error_message:
+            job.error_message = req.error_message[:500]
+        meta["relay_pending_chunks"] = 0
+        meta["relay_buffered_seconds"] = 0
+        if req.event_type == "failed" and session.status not in ("completed", "failed"):
+            session.status = "failed"
+            meta["runner_note"] = req.note or req.error_message or "Local relay worker failed."
+
+    session.metadata_json = meta
+    flag_modified(session, "metadata_json")
+    db.commit()
+    db.refresh(session)
+    return MeetRelayEventResponse(
+        ok=True,
+        should_stop=session.status in ("completed", "failed"),
+        session_status=session.status,
+    )
+
+
 @router.post(
     "/decisions/{decision_id}/bot/sessions/{session_id}/finish-and-analyze",
     response_model=BotFinishAndAnalyzeResponse,
@@ -574,3 +793,133 @@ def public_participant_chat_history(
         )
         for m in msgs
     ]
+
+
+# =========================================================================
+# Split-Worker HTTPS Relay Endpoints (Authenticated via X-Meet-Relay-Token)
+# =========================================================================
+
+
+@router.post(
+    "/bot/relay/claim",
+    response_model=MeetRelayClaimResponse,
+    summary="Heartbeat from a residential Meet relay worker and claim the next queued BotJob",
+)
+def relay_claim_bot_job(
+    req: MeetRelayClaimRequest,
+    x_meet_relay_token: Optional[str] = Header(None, alias="X-Meet-Relay-Token"),
+    db: Session = Depends(get_db),
+):
+    _require_meet_relay_token(x_meet_relay_token)
+    mark_relay_worker_seen(req.worker_id)
+
+    for _ in range(3):
+        job = claim_next_bot_job(db, worker_id=req.worker_id, max_age_seconds=300)
+        if not job:
+            return MeetRelayClaimResponse(job=None)
+
+        session = db.get(GoogleMeetBotSession, job.session_id)
+        if not session or session.status in ("completed", "failed"):
+            job.status = "completed"
+            job.completed_at = datetime.now(timezone.utc)
+            db.commit()
+            continue
+
+        return MeetRelayClaimResponse(
+            job=MeetRelayJobPayload(
+                job_id=job.id,
+                session_id=session.id,
+                decision_id=session.decision_id,
+                meet_url=job.meet_url,
+                bot_name=job.bot_name,
+                language=job.language,
+            )
+        )
+    return MeetRelayClaimResponse(job=None)
+
+
+@router.post(
+    "/bot/relay/jobs/{job_id}/event",
+    response_model=MeetRelayEventResponse,
+    summary="Receive status, heartbeat, or transcribed speech chunks from a residential relay worker",
+)
+def relay_report_job_event(
+    job_id: int,
+    req: MeetRelayEventRequest,
+    x_meet_relay_token: Optional[str] = Header(None, alias="X-Meet-Relay-Token"),
+    db: Session = Depends(get_db),
+):
+    _require_meet_relay_token(x_meet_relay_token)
+    mark_relay_worker_seen(req.worker_id)
+
+    job = db.get(BotJob, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Bot job not found")
+    if job.worker_id and job.worker_id != req.worker_id:
+        raise HTTPException(status_code=403, detail="Bot job is locked by another worker.")
+
+    session = db.get(GoogleMeetBotSession, job.session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Bot session not found")
+
+    meta = dict(session.metadata_json or {})
+    meta["relay_worker_id"] = req.worker_id
+    if req.pending_chunks is not None:
+        meta["relay_pending_chunks"] = max(0, int(req.pending_chunks))
+    if req.buffered_seconds is not None:
+        meta["relay_buffered_seconds"] = max(0, int(req.buffered_seconds))
+
+    allowed_statuses = {"connecting", "active", "transcribing", "completed", "failed"}
+    if req.event_type == "status":
+        if req.status in allowed_statuses and session.status != "completed":
+            session.status = req.status
+        if req.note and session.status != "completed":
+            meta["runner_note"] = req.note
+        if req.status in ("completed", "failed"):
+            meta["relay_pending_chunks"] = 0
+            meta["relay_buffered_seconds"] = 0
+    elif req.event_type == "progress":
+        if session.status not in ("completed", "failed"):
+            if req.note:
+                meta["runner_note"] = req.note
+            if req.increment_chunk:
+                meta["audio_chunks_received"] = int(meta.get("audio_chunks_received") or 0) + 1
+    elif req.event_type == "transcript":
+        clean_text = (req.text or "").strip()
+        if clean_text and (req.allow_completed or session.status not in ("completed", "failed")):
+            if req.increment_chunk:
+                meta["audio_chunks_received"] = int(meta.get("audio_chunks_received") or 0) + 1
+            session.metadata_json = meta
+            flag_modified(session, "metadata_json")
+            db.commit()
+            session = ingest_speech_chunk(
+                db=db,
+                session=session,
+                text=clean_text,
+                speaker=(req.speaker or "Meeting Audio").strip() or "Meeting Audio",
+            )
+            return MeetRelayEventResponse(
+                ok=True,
+                should_stop=session.status in ("completed", "failed"),
+                session_status=session.status,
+            )
+    elif req.event_type in ("complete", "failed"):
+        job.status = "completed" if req.event_type == "complete" else "failed"
+        job.completed_at = datetime.now(timezone.utc)
+        if req.error_message:
+            job.error_message = req.error_message[:500]
+        meta["relay_pending_chunks"] = 0
+        meta["relay_buffered_seconds"] = 0
+        if req.event_type == "failed" and session.status not in ("completed", "failed"):
+            session.status = "failed"
+            meta["runner_note"] = req.note or req.error_message or "Local relay worker failed."
+
+    session.metadata_json = meta
+    flag_modified(session, "metadata_json")
+    db.commit()
+    db.refresh(session)
+    return MeetRelayEventResponse(
+        ok=True,
+        should_stop=session.status in ("completed", "failed"),
+        session_status=session.status,
+    )

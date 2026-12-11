@@ -11,9 +11,10 @@ Usage:
 import logging
 import os
 import socket
+import threading
 import time
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import datetime, timedelta, timezone
+from typing import Dict, List, Optional
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -23,6 +24,40 @@ from app.models import BotJob
 from app.services.meet_runner import MeetBotRunner
 
 logger = logging.getLogger("decisionlens.worker")
+
+_RELAY_WORKERS_LOCK = threading.Lock()
+_RELAY_WORKERS_SEEN: Dict[str, float] = {}
+
+
+def mark_relay_worker_seen(worker_id: str) -> None:
+    """Record active heartbeat timestamp from a remote residential Meet bot relay worker."""
+    clean_id = (worker_id or "").strip()[:100]
+    if not clean_id:
+        return
+    now = time.monotonic()
+    with _RELAY_WORKERS_LOCK:
+        _RELAY_WORKERS_SEEN[clean_id] = now
+
+
+def get_active_relay_workers(ttl_seconds: float = 18.0) -> List[str]:
+    """Return IDs of remote relay workers that polled within the last ttl_seconds."""
+    now = time.monotonic()
+    with _RELAY_WORKERS_LOCK:
+        stale = [wid for wid, ts in _RELAY_WORKERS_SEEN.items() if (now - ts) > ttl_seconds]
+        for wid in stale:
+            _RELAY_WORKERS_SEEN.pop(wid, None)
+        return sorted(_RELAY_WORKERS_SEEN.keys())
+
+
+def is_relay_worker_online(ttl_seconds: float = 18.0) -> bool:
+    """Return True when at least one remote PC relay worker is actively polling."""
+    return len(get_active_relay_workers(ttl_seconds=ttl_seconds)) > 0
+
+
+def clear_relay_worker_registry() -> None:
+    """Reset in-memory relay heartbeats cleanly (used in tests or teardown)."""
+    with _RELAY_WORKERS_LOCK:
+        _RELAY_WORKERS_SEEN.clear()
 
 
 def enqueue_bot_job(
@@ -46,30 +81,52 @@ def enqueue_bot_job(
     return job
 
 
-def claim_next_bot_job(db: Session, worker_id: str) -> Optional[BotJob]:
+def claim_next_bot_job(
+    db: Session,
+    worker_id: str,
+    max_age_seconds: Optional[int] = None,
+) -> Optional[BotJob]:
     """
-    Atomically claim the oldest queued BotJob.
+    Atomically claim the oldest valid queued BotJob.
     Uses FOR UPDATE SKIP LOCKED on PostgreSQL to prevent double-claiming across workers.
+    When max_age_seconds is set, stale abandoned queued jobs older than cutoff are failed safely.
     """
-    stmt = (
-        select(BotJob)
-        .where(BotJob.status == "queued")
-        .order_by(BotJob.created_at.asc(), BotJob.id.asc())
-        .limit(1)
+    cutoff = (
+        datetime.now(timezone.utc) - timedelta(seconds=max_age_seconds)
+        if max_age_seconds is not None and max_age_seconds > 0
+        else None
     )
-    if not is_sqlite:
-        stmt = stmt.with_for_update(skip_locked=True)
+    for _ in range(5):
+        stmt = (
+            select(BotJob)
+            .where(BotJob.status == "queued")
+            .order_by(BotJob.created_at.asc(), BotJob.id.asc())
+            .limit(1)
+        )
+        if not is_sqlite:
+            stmt = stmt.with_for_update(skip_locked=True)
 
-    job = db.scalars(stmt).first()
-    if not job:
-        return None
+        job = db.scalars(stmt).first()
+        if not job:
+            return None
 
-    job.status = "running"
-    job.worker_id = worker_id
-    job.locked_at = datetime.now(timezone.utc)
-    db.commit()
-    db.refresh(job)
-    return job
+        created_at = job.created_at
+        if created_at is not None and created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=timezone.utc)
+        if cutoff is not None and created_at is not None and created_at < cutoff:
+            job.status = "failed"
+            job.error_message = "Queued bot job expired before a relay worker claimed it."
+            job.completed_at = datetime.now(timezone.utc)
+            db.commit()
+            continue
+
+        job.status = "running"
+        job.worker_id = worker_id
+        job.locked_at = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(job)
+        return job
+    return None
 
 
 def process_single_job(job: BotJob) -> None:

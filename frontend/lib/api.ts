@@ -1802,8 +1802,16 @@ export interface GoogleMeetBotSession {
   audio_chunks_received?: number;
   pending_chunks?: number;
   buffered_seconds?: number;
+  relay_worker_online?: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface MeetRelayStatusResponse {
+  relay_configured: boolean;
+  relay_worker_online: boolean;
+  active_workers: number;
+  worker_ids: string[];
 }
 
 export interface PrivateChatMessage {
@@ -1860,6 +1868,13 @@ export async function joinGoogleMeetBot(
       skip_browser: skipBrowser,
     }),
   });
+}
+
+/** Check whether a local residential PC relay worker is connected */
+export async function getBotRelayStatus(
+  decisionId: number
+): Promise<MeetRelayStatusResponse> {
+  return fetchApi<MeetRelayStatusResponse>(`/api/decisions/${decisionId}/bot/relay-status`);
 }
 
 /** Get all Google Meet bot sessions for a decision */

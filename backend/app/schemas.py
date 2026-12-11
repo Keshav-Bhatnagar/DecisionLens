@@ -1448,6 +1448,7 @@ class GoogleMeetBotSessionResponse(BaseModel):
     audio_chunks_received: int = 0
     pending_chunks: int = 0
     buffered_seconds: int = 0
+    relay_worker_online: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -1470,6 +1471,50 @@ class PublicBotInviteInfo(BaseModel):
     bot_name: str
     status: str
     token: str
+
+
+class MeetRelayClaimRequest(BaseModel):
+    worker_id: str = Field(..., min_length=1, max_length=100)
+
+
+class MeetRelayJobPayload(BaseModel):
+    job_id: int
+    session_id: int
+    decision_id: int
+    meet_url: str
+    bot_name: str
+    language: str = "en"
+
+
+class MeetRelayClaimResponse(BaseModel):
+    job: Optional[MeetRelayJobPayload] = None
+
+
+class MeetRelayEventRequest(BaseModel):
+    worker_id: str = Field(..., min_length=1, max_length=100)
+    event_type: str = Field(..., pattern="^(status|progress|transcript|heartbeat|complete|failed)$")
+    status: Optional[str] = None
+    note: Optional[str] = None
+    text: Optional[str] = None
+    speaker: Optional[str] = None
+    increment_chunk: bool = False
+    pending_chunks: Optional[int] = None
+    buffered_seconds: Optional[int] = None
+    allow_completed: bool = False
+    error_message: Optional[str] = None
+
+
+class MeetRelayEventResponse(BaseModel):
+    ok: bool = True
+    should_stop: bool = False
+    session_status: str = "active"
+
+
+class MeetRelayStatusResponse(BaseModel):
+    relay_configured: bool = False
+    relay_worker_online: bool = False
+    active_workers: int = 0
+    worker_ids: List[str] = []
 
 
 class DecisionAskRequest(BaseModel):

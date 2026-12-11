@@ -27,6 +27,7 @@ import {
   joinGoogleMeetBot,
   getBotSession,
   getBotSessions,
+  getBotRelayStatus,
   sendBotSpeechStream,
   uploadBotAudioChunk,
   finishBotMeetingAndAnalyze,
@@ -62,6 +63,7 @@ export default function GoogleMeetBotPanel({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedBotEmail, setCopiedBotEmail] = useState(false);
+  const [relayWorkerOnline, setRelayWorkerOnline] = useState(false);
 
   // Live Speech Streaming state
   const [speechSpeaker, setSpeechSpeaker] = useState("Speaker");
@@ -123,6 +125,9 @@ export default function GoogleMeetBotPanel({
         .then((sessions) => {
           if (cancelled || !sessions) return;
           setSessionsList(sessions);
+          if (sessions.length > 0 && typeof sessions[0].relay_worker_online === "boolean") {
+            setRelayWorkerOnline(sessions[0].relay_worker_online);
+          }
           const active = sessions.find((s) =>
             ["active", "connecting", "transcribing"].includes(s.status)
           );
@@ -138,6 +143,13 @@ export default function GoogleMeetBotPanel({
         .finally(() => {
           if (!cancelled) setIsLoadingSessions(false);
         });
+      getBotRelayStatus(decisionId)
+        .then((rs) => {
+          if (!cancelled && rs) {
+            setRelayWorkerOnline(Boolean(rs.relay_worker_online));
+          }
+        })
+        .catch(() => {});
     };
     syncSessions();
     const onFocus = () => syncSessions();
@@ -663,9 +675,17 @@ export default function GoogleMeetBotPanel({
                 className="bg-[#F4F0E6] dark:bg-[#221F1C] border border-[#cfc7b2] dark:border-[#38332C] px-2.5 py-1 text-xs text-[#1d1d1b] dark:text-[#F0EAE1] w-44 rounded-md"
               />
             </div>
-            <div className="flex items-center gap-1.5 text-[#7a4e10] dark:text-[#D4AA50] font-semibold">
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>Auto-filters small talk &amp; filler</span>
+            <div className="flex flex-wrap items-center gap-3">
+              {relayWorkerOnline && (
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-100/80 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 font-semibold text-[11px]">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                  PC Relay Connected
+                </span>
+              )}
+              <div className="flex items-center gap-1.5 text-[#7a4e10] dark:text-[#D4AA50] font-semibold">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Auto-filters small talk &amp; filler</span>
+              </div>
             </div>
           </div>
         </form>

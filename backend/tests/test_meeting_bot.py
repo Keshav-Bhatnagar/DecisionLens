@@ -752,3 +752,127 @@ def test_reconcile_orphaned_connecting_meet_sessions(db_session, registered_user
     assert "invite.bot@example.com" in stuck_browser.metadata_json["runner_note"]
     assert active_tab_audio.status == "active"
 
+
+def test_split_worker_https_relay_lifecycle_and_security(client, db_session, registered_user, monkeypatch):
+    from app.models import BotJob
+    from app.services.meet_runner import MeetBotRunner
+    from app.worker import clear_relay_worker_registry
+    from scripts.meet_relay_worker import HttpRelayEventSink
+
+    clear_relay_worker_registry()
+    try:
+        headers = {"Authorization": f"Bearer {registered_user['token']}"}
+        user = registered_user["user"]
+        folder = Folder(name="Relay Folder", owner_id=user.id)
+        db_session.add(folder)
+        db_session.commit()
+
+        decision = Decision(title="Relay Architecture", domain="SOFTWARE", owner_id=user.id, folder_id=folder.id)
+        db_session.add(decision)
+        db_session.commit()
+
+        # 1. Fail closed when MEET_BOT_RELAY_TOKEN is unset
+        monkeypatch.delenv("MEET_BOT_RELAY_TOKEN", raising=False)
+        res_unconf = client.post("/api/bot/relay/claim", json={"worker_id": "win-pc-1"})
+        assert res_unconf.status_code == 503
+
+        # 2. Enforce secret match cleanly (403 on wrong token)
+        relay_secret = "relay-secret-token-test-9988"
+        monkeypatch.setenv("MEET_BOT_RELAY_TOKEN", relay_secret)
+        res_bad = client.post(
+            "/api/bot/relay/claim",
+            json={"worker_id": "win-pc-1"},
+            headers={"X-Meet-Relay-Token": "wrong-token"},
+        )
+        assert res_bad.status_code == 403
+
+        # 3. Poll once with valid token -> marks PC relay online and finds empty queue
+        relay_headers = {"X-Meet-Relay-Token": relay_secret}
+        claim_empty = client.post("/api/bot/relay/claim", json={"worker_id": "win-pc-1"}, headers=relay_headers)
+        assert claim_empty.status_code == 200
+        assert claim_empty.json()["job"] is None
+
+        status_res = client.get(f"/api/decisions/{decision.id}/bot/relay-status", headers=headers)
+        assert status_res.status_code == 200
+        status_json = status_res.json()
+        assert status_json["relay_configured"] is True
+        assert status_json["relay_worker_online"] is True
+        assert status_json["active_workers"] == 1
+
+        # 4. Dispatch Meet bot while relay is online -> queues BotJob instead of spawning server Chrome
+        join_res = client.post(
+            f"/api/decisions/{decision.id}/bot/join-meet",
+            json={"meet_url": "https://meet.google.com/rel-ayjb-123", "bot_name": "DecisionLens Bot"},
+            headers=headers,
+        )
+        assert join_res.status_code == 201
+        session_data = join_res.json()
+        session_id = session_data["id"]
+        assert session_data["status"] == "connecting"
+        assert session_data["relay_worker_online"] is True
+        assert "Local PC Relay Worker" in session_data["runner_note"]
+
+        # 5. Relay claims job atomically; second worker sees None
+        claim_hit = client.post("/api/bot/relay/claim", json={"worker_id": "win-pc-1"}, headers=relay_headers)
+        assert claim_hit.status_code == 200
+        job_payload = claim_hit.json()["job"]
+        assert job_payload is not None
+        assert job_payload["session_id"] == session_id
+        job_id = job_payload["job_id"]
+
+        claim_second = client.post("/api/bot/relay/claim", json={"worker_id": "win-pc-2"}, headers=relay_headers)
+        assert claim_second.json()["job"] is None
+
+        # 6. Verify HttpRelayEventSink + MeetBotRunner sink delegation against FastAPI TestClient
+        class _TestClientHttpShim:
+            def post(self, url, json=None, headers=None, timeout=15.0):
+                path = url.replace("https://azure.local", "")
+                return client.post(path, json=json, headers=headers)
+
+        sink = HttpRelayEventSink(
+            client=_TestClientHttpShim(),
+            base_url="https://azure.local",
+            relay_token=relay_secret,
+            job_id=job_id,
+            worker_id="win-pc-1",
+        )
+        runner = MeetBotRunner(
+            session_id=session_id,
+            meet_url=job_payload["meet_url"],
+            event_sink=sink,
+        )
+        runner._update_status("active", "Clicked 'Join now' — capturing residential audio.")
+        runner._track_pending_bytes["default"] = 4096
+        runner._record_progress("WebRTC live tracks active", increment_chunk=False)
+        runner._emit_transcript_chunk(
+            clean_text="PgBouncer reduces memory spikes during exam peaks.",
+            speaker="Harneet",
+            allow_completed=False,
+            increment_on_sink=True,
+        )
+
+        # Confirm live session reflects remote telemetry + transcript
+        live_res = client.get(f"/api/decisions/{decision.id}/bot/sessions/{session_id}", headers=headers)
+        assert live_res.status_code == 200
+        live_data = live_res.json()
+        assert live_data["status"] == "active"
+        assert live_data["pending_chunks"] == 1
+        assert live_data["audio_chunks_received"] == 1
+        assert "Harneet: PgBouncer reduces memory spikes" in live_data["raw_transcript"]
+
+        # 7. User ends call on server -> worker heartbeat receives should_stop=True and completes job
+        fin_res = client.post(
+            f"/api/decisions/{decision.id}/bot/sessions/{session_id}/finish-and-analyze?force_mock=true",
+            headers=headers,
+        )
+        assert fin_res.status_code == 200
+        sink._last_stop_poll = 0.0
+        assert sink.should_stop(0, 0) is True
+        sink.mark_job_done(ok=True)
+
+        db_job = db_session.get(BotJob, job_id)
+        db_session.refresh(db_job)
+        assert db_job.status == "completed"
+    finally:
+        clear_relay_worker_registry()
+
