@@ -886,10 +886,10 @@ WEBRTC_AUDIO_HOOK_JS = """
         : (MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '');
       const stream = new MediaStream([track]);
 
-      // Chromium requires an active audio sink (volume > 0) for MediaRecorder to pull WebRTC track frames
+      // Chromium requires an active audio sink + AudioContext decode for WebRTC MediaRecorder
       const sinkAudio = document.createElement('audio');
       sinkAudio.srcObject = stream;
-      sinkAudio.volume = 0.0001;
+      sinkAudio.volume = 1.0;
       sinkAudio.autoplay = true;
       sinkAudio.style.display = 'none';
       if (document.documentElement) {
@@ -897,7 +897,21 @@ WEBRTC_AUDIO_HOOK_JS = """
       }
       sinkAudio.play().catch(() => {});
 
-      const rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      let recStream = stream;
+      try {
+        if (AudioCtx) {
+          if (!ctx) ctx = new AudioCtx();
+          if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+          const srcNode = ctx.createMediaStreamSource(stream);
+          const destNode = ctx.createMediaStreamDestination();
+          srcNode.connect(destNode);
+          recStream = destNode.stream;
+        }
+      } catch (_) {
+        recStream = stream;
+      }
+
+      const rec = mimeType ? new MediaRecorder(recStream, { mimeType }) : new MediaRecorder(recStream);
       let trackWebmHeader = null;
 
       rec.onerror = (e) => {
