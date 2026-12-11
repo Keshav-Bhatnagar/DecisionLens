@@ -216,7 +216,7 @@ export default function GoogleMeetBotPanel({
       refreshSessions();
     } catch (err: any) {
       console.error("Could not dispatch bot to Google Meet:", err);
-      setErrorMsg(err.message || "Could not dispatch bot. Please check the Google Meet URL.");
+      setErrorMsg(err.message || "Could not dispatch bot. Please check the Google Meet or Microsoft Teams URL.");
     } finally {
       setIsJoining(false);
     }
@@ -409,14 +409,14 @@ export default function GoogleMeetBotPanel({
         <div>
           <div className="flex items-center gap-2">
             <h3 className="font-newsreader text-xl font-normal text-[#1d1d1b] dark:text-[#F0EAE1]">
-              Send AI Note-Taker to Google Meet
+              Send AI Note-Taker to Meet or Teams
             </h3>
             <span className="px-2 py-0.5 rounded text-[11px] font-mono font-bold uppercase tracking-wider bg-[#E5DEC9] text-[#7a4e10] border border-[#cfc7b2] dark:bg-[#D4AA50]/20 dark:text-[#D4AA50] dark:border-[#38332C]">
               Live
             </span>
           </div>
           <p className="text-xs text-[#4f4b40] dark:text-[#A89F91] mt-0.5">
-            Paste a Google Meet link below — the bot joins your call, transcribes live, and captures notes.
+            Paste a Google Meet or Microsoft Teams link below — the bot joins your call, transcribes live, and captures notes.
           </p>
         </div>
 
@@ -653,15 +653,15 @@ export default function GoogleMeetBotPanel({
                 type="button"
                 onClick={handleToggleTabAudioCapture}
                 disabled={isJoining}
-                title="Capture live audio directly from your signed-in Google Meet browser tab (no bot sign-in required)"
+                title="Capture live audio directly from your open Google Meet or Microsoft Teams browser tab"
                 className="px-4 py-2.5 bg-[#EDE5D5] hover:bg-[#E0D6BF] text-[#7a4e10] dark:bg-[#221F1C] dark:text-[#D4AA50] dark:hover:bg-[#2E2924] border border-[#cfc7b2] dark:border-[#38332C] text-sm font-semibold rounded-md disabled:opacity-45 transition-colors flex items-center justify-center gap-2 cursor-pointer shrink-0"
               >
                 <Volume2 className="w-4 h-4" />
-                <span>Share Meet Tab Audio</span>
+                <span>Share Call Tab Audio</span>
               </button>
             </div>
             <p className="text-xs text-[#4f4b40] dark:text-[#A89F91]">
-              Supports <span className="font-mono">meet.google.com/...</span> and <span className="font-mono">teams.microsoft.com/...</span> — or use <strong>Share Meet Tab Audio</strong> for instant 1-click capture.
+              Supports <span className="font-mono">meet.google.com/...</span> and <span className="font-mono">teams.microsoft.com/...</span> — or use <strong>Share Call Tab Audio</strong> for instant 1-click capture.
             </p>
           </div>
 
@@ -715,7 +715,7 @@ export default function GoogleMeetBotPanel({
                 type="button"
                 onClick={handleToggleTabAudioCapture}
                 disabled={isJoining || activeSession.status === "completed"}
-                title="Stream audio directly from your open Google Meet browser tab"
+                title="Stream audio directly from your open Google Meet or Microsoft Teams browser tab"
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 border text-xs font-semibold rounded-md transition-colors cursor-pointer disabled:opacity-45 ${
                   isSharingTabAudio
                     ? "bg-emerald-700 text-white border-emerald-800 hover:bg-emerald-800"
@@ -730,7 +730,7 @@ export default function GoogleMeetBotPanel({
                 ) : (
                   <>
                     <Volume2 className="w-3.5 h-3.5" />
-                    <span>Share Meet Tab Audio</span>
+                    <span>Share Call Tab Audio</span>
                   </>
                 )}
               </button>
@@ -870,7 +870,7 @@ export default function GoogleMeetBotPanel({
                 {!activeSession.raw_transcript ? (
                   <div className="text-center py-8 px-4 text-[#6e655a] dark:text-[#A89F91] space-y-3">
                     <p className="max-w-xl mx-auto text-[#1d1d1b] dark:text-[#F0EAE1] font-medium">
-                      {activeSession.runner_note || "Listening for speech in Google Meet..."}
+                      {activeSession.runner_note || "Listening for speech in the meeting..."}
                     </p>
                     {(activeSession.status === "failed" ||
                       /blocked|challenge|sign in|login|invited participant|host controls|cookies|cloud|restarted/i.test(
@@ -882,7 +882,7 @@ export default function GoogleMeetBotPanel({
                         </div>
                         <p className="text-[#4f4b40] dark:text-[#A89F91]">
                           <strong>Fastest (works immediately on Azure):</strong> Click{" "}
-                          <strong>Capture Your Open Meet Tab Audio (1-Click)</strong> below and pick your open Google Meet tab — no cloud Google sign-in needed.
+                          <strong>Capture Your Open Call Tab Audio (1-Click)</strong> below and pick your open Meet or Teams tab — no cloud sign-in needed.
                         </p>
                         {activeSession.bot_invite_email ? (
                           <div className="space-y-1.5 pt-1 border-t border-[#cfc7b2]/60 dark:border-[#38332C]/60">
@@ -941,7 +941,7 @@ export default function GoogleMeetBotPanel({
                           className="inline-flex items-center gap-2 px-4 py-2 bg-[#1d1d1b] hover:bg-[#33302b] text-[#F4F0E6] dark:bg-[#D4AA50] dark:text-[#181614] text-xs font-semibold rounded-md transition-colors cursor-pointer"
                         >
                           <Volume2 className="w-3.5 h-3.5" />
-                          <span>Capture Your Open Meet Tab Audio (1-Click)</span>
+                          <span>Capture Your Open Call Tab Audio (1-Click)</span>
                         </button>
                       </div>
                     )}
@@ -973,7 +973,7 @@ export default function GoogleMeetBotPanel({
                   type="text"
                   value={speechTextInput}
                   onChange={(e) => setSpeechTextInput(e.target.value)}
-                  placeholder="Add or dictate spoken argument in Google Meet..."
+                  placeholder="Add or dictate spoken argument in the meeting..."
                   className="flex-1 min-w-[200px] bg-[#EDE7D6] dark:bg-[#221F1C] border border-[#cfc7b2] dark:border-[#38332C] px-3 py-1.5 text-[13px] rounded-none focus:outline-none"
                 />
                 <button
@@ -1003,7 +1003,7 @@ export default function GoogleMeetBotPanel({
             <div className="p-5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-800 rounded-sm space-y-3">
               <div className="flex items-center gap-2 font-bold text-emerald-900 dark:text-emerald-300 text-[14px]">
                 <CheckCircle2 className="w-5 h-5" />
-                Google Meet Session Finished & Analyzed Successfully
+                Meeting Session Finished &amp; Analyzed Successfully
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[12px]">
                 <div className="p-3 bg-[#EDE5D5] dark:bg-[#181614] border border-emerald-200 dark:border-emerald-900 rounded-sm">
