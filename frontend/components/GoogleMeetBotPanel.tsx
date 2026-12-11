@@ -631,14 +631,14 @@ export default function GoogleMeetBotPanel({
         <form onSubmit={handleJoinMeet} className="space-y-4 bg-[#E5DEC9]/75 dark:bg-[#181614] p-5 border border-[#cfc7b2] dark:border-[#38332C] rounded-md">
           <div className="space-y-2">
             <label className="text-sm font-semibold text-[#1d1d1b] dark:text-[#F0EAE1] block">
-              Paste your Google Meet link
+              Paste your Google Meet or Microsoft Teams link
             </label>
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
               <input
                 type="text"
                 value={meetUrlInput}
                 onChange={(e) => setMeetUrlInput(e.target.value)}
-                placeholder="https://meet.google.com/abc-defg-hij"
+                placeholder="https://meet.google.com/abc-defg-hij or https://teams.microsoft.com/l/meetup-join/..."
                 className="flex-1 bg-[#F4F0E6] dark:bg-[#221F1C] border-2 border-[#b8af99] dark:border-[#38332C] focus:border-[#7a4e10] dark:focus:border-[#D4AA50] px-3.5 py-2.5 text-sm text-[#1d1d1b] dark:text-[#F0EAE1] placeholder-[#7d7567] rounded-md focus:outline-none font-sans"
               />
               <button
@@ -661,7 +661,7 @@ export default function GoogleMeetBotPanel({
               </button>
             </div>
             <p className="text-xs text-[#4f4b40] dark:text-[#A89F91]">
-              Example: <span className="font-mono">https://meet.google.com/abc-defg-hij</span> — or use <strong>Share Meet Tab Audio</strong> for instant capture without bot Google sign-in.
+              Supports <span className="font-mono">meet.google.com/...</span> and <span className="font-mono">teams.microsoft.com/...</span> — or use <strong>Share Meet Tab Audio</strong> for instant 1-click capture.
             </p>
           </div>
 

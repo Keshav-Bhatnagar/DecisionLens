@@ -582,6 +582,88 @@ def _click_meet_prejoin_prompts(page, bot_name: str, timeout_sec: float = 15.0) 
     return False, blocked, ""
 
 
+def _is_teams_url(url: str) -> bool:
+    """Return True if the meeting URL points to Microsoft Teams Web."""
+    low = (url or "").lower()
+    return "teams.microsoft.com" in low or "teams.live.com" in low
+
+
+def _click_teams_prejoin_prompts(page, bot_name: str, timeout_sec: float = 15.0) -> tuple[bool, bool, str]:
+    """
+    Poll Microsoft Teams Web pre-join screen to choose browser mode, mute mic/camera,
+    fill guest name, and click Join now.
+    Returns (joined_clicked, guest_blocked, last_join_label).
+    """
+    deadline = time.monotonic() + timeout_sec
+    dismiss_labels = (
+        "Continue on this browser",
+        "Join on the web instead",
+        "Use web app",
+        "Continue without audio or video",
+        "Dismiss",
+        "Accept",
+    )
+
+    while time.monotonic() < deadline:
+        for label in dismiss_labels:
+            loc = page.locator(f"button:has-text('{label}'), a:has-text('{label}'), [role='button']:has-text('{label}')").first
+            try:
+                if loc.count() > 0 and loc.is_visible():
+                    loc.click()
+                    time.sleep(0.6)
+            except Exception:
+                pass
+
+        for media_sel in (
+            "[data-tid='toggle-mute'][aria-pressed='true']",
+            "[aria-label*='Mute microphone' i]",
+            "[aria-label*='Turn camera off' i]",
+        ):
+            media_btn = page.locator(media_sel).first
+            try:
+                if media_btn.count() > 0 and media_btn.is_visible():
+                    media_btn.click()
+                    time.sleep(0.25)
+            except Exception:
+                pass
+
+        name_input = page.locator(
+            "input[data-tid='prejoin-display-name-input'], input[placeholder*='Type your name' i], input[aria-label*='Type your name' i]"
+        ).first
+        try:
+            if name_input.count() > 0 and name_input.is_visible():
+                if (name_input.input_value() or "").strip() != bot_name:
+                    name_input.fill(bot_name)
+                    time.sleep(0.35)
+        except Exception:
+            pass
+
+        join_btn = page.locator(
+            "button[data-tid='prejoin-join-button'], button:has-text('Join now'), [role='button']:has-text('Join now')"
+        ).first
+        try:
+            if join_btn.count() > 0 and join_btn.is_visible():
+                aria_disabled = (join_btn.get_attribute("aria-disabled") or "").lower() == "true"
+                if not aria_disabled and join_btn.is_enabled():
+                    join_btn.click()
+                    return True, False, "Join now"
+        except Exception:
+            pass
+
+        blocked_loc = page.locator(
+            "text=/Sign in to join|You need to sign in|We couldn't connect you|This meeting is only for/i"
+        ).first
+        try:
+            if blocked_loc.count() > 0 and blocked_loc.is_visible():
+                return False, True, ""
+        except Exception:
+            pass
+
+        time.sleep(0.5)
+
+    return False, False, ""
+
+
 logger = logging.getLogger("decisionlens.meet_runner")
 
 # JavaScript injected before Google Meet loads to capture incoming WebRTC remote audio
@@ -1716,7 +1798,13 @@ class MeetBotRunner:
                         ),
                     )
 
-                    self._update_status("connecting", "Navigating to Google Meet (checking guest/open access)...")
+                    is_teams = _is_teams_url(self.meet_url)
+                    self._update_status(
+                        "connecting",
+                        "Navigating to Microsoft Teams..."
+                        if is_teams
+                        else "Navigating to Google Meet (checking guest/open access)...",
+                    )
                     try:
                         page.goto(self.meet_url, wait_until="domcontentloaded", timeout=15000)
                     except Exception as goto_exc:
@@ -1725,52 +1813,66 @@ class MeetBotRunner:
                             page.goto(self.meet_url, wait_until="commit", timeout=18000)
                         else:
                             raise
-                    try:
-                        page.locator(
-                            "button:has-text('Ask to join'), button:has-text('Join now'), button:has-text('Continue without microphone and camera'), button:has-text('Continue without microphone'), input[aria-label*='name' i], input[placeholder*='name' i], text=/You can't join|Sign in to join|Sign in to continue/i"
-                        ).first.wait_for(state="visible", timeout=10000)
-                    except Exception:
-                        time.sleep(0.8)
-
-                    # Smart Guest-First Check: Try Open/Guest join or existing session cookies FIRST.
-                    # Only invoke dedicated .env credentials if Google Meet explicitly forces Sign-In.
-                    joined_clicked, guest_blocked, join_label = _click_meet_prejoin_prompts(
-                        page=page,
-                        bot_name=self.bot_name,
-                        timeout_sec=12.0 if self.headless else 5.0,
-                    )
-                    auth_detail = ""
-                    if should_attempt_credential_fallback(
-                        joined_clicked=joined_clicked,
-                        guest_blocked=guest_blocked,
-                        page_url=page.url or "",
-                        has_credentials=has_credentials,
-                    ):
-                        self._update_status(
-                            "connecting",
-                            "Meet requires login — authenticating dedicated DecisionLens Bot Google account...",
-                        )
-                        signed_ok, auth_detail = _attempt_google_account_signin(
+                    if is_teams:
+                        try:
+                            page.locator(
+                                "button:has-text('Continue on this browser'), button:has-text('Join on the web instead'), button[data-tid='prejoin-join-button'], button:has-text('Join now'), input[data-tid='prejoin-display-name-input'], input[placeholder*='Type your name' i]"
+                            ).first.wait_for(state="visible", timeout=12000)
+                        except Exception:
+                            time.sleep(1.0)
+                        joined_clicked, guest_blocked, join_label = _click_teams_prejoin_prompts(
                             page=page,
-                            email=bot_email,
-                            password=bot_password,
-                            totp_secret=bot_totp,
-                            continue_url=self.meet_url,
-                            status_cb=self._update_status,
+                            bot_name=self.bot_name,
+                            timeout_sec=15.0,
                         )
-                        if signed_ok:
-                            try:
-                                auth_marker_file.write_text(bot_email.lower(), encoding="utf-8")
-                            except OSError:
-                                pass
-                            if self.meet_url.split("?")[0] not in (page.url or ""):
-                                page.goto(self.meet_url, wait_until="domcontentloaded", timeout=15000)
-                                time.sleep(1.0)
-                            joined_clicked, guest_blocked, join_label = _click_meet_prejoin_prompts(
-                                page=page,
-                                bot_name=self.bot_name,
-                                timeout_sec=8.0,
+                        auth_detail = ""
+                    else:
+                        try:
+                            page.locator(
+                                "button:has-text('Ask to join'), button:has-text('Join now'), button:has-text('Continue without microphone and camera'), button:has-text('Continue without microphone'), input[aria-label*='name' i], input[placeholder*='name' i], text=/You can't join|Sign in to join|Sign in to continue/i"
+                            ).first.wait_for(state="visible", timeout=10000)
+                        except Exception:
+                            time.sleep(0.8)
+
+                        # Smart Guest-First Check: Try Open/Guest join or existing session cookies FIRST.
+                        # Only invoke dedicated .env credentials if Google Meet explicitly forces Sign-In.
+                        joined_clicked, guest_blocked, join_label = _click_meet_prejoin_prompts(
+                            page=page,
+                            bot_name=self.bot_name,
+                            timeout_sec=12.0 if self.headless else 5.0,
+                        )
+                        auth_detail = ""
+                        if should_attempt_credential_fallback(
+                            joined_clicked=joined_clicked,
+                            guest_blocked=guest_blocked,
+                            page_url=page.url or "",
+                            has_credentials=has_credentials,
+                        ):
+                            self._update_status(
+                                "connecting",
+                                "Meet requires login — authenticating dedicated DecisionLens Bot Google account...",
                             )
+                            signed_ok, auth_detail = _attempt_google_account_signin(
+                                page=page,
+                                email=bot_email,
+                                password=bot_password,
+                                totp_secret=bot_totp,
+                                continue_url=self.meet_url,
+                                status_cb=self._update_status,
+                            )
+                            if signed_ok:
+                                try:
+                                    auth_marker_file.write_text(bot_email.lower(), encoding="utf-8")
+                                except OSError:
+                                    pass
+                                if self.meet_url.split("?")[0] not in (page.url or ""):
+                                    page.goto(self.meet_url, wait_until="domcontentloaded", timeout=15000)
+                                    time.sleep(1.0)
+                                joined_clicked, guest_blocked, join_label = _click_meet_prejoin_prompts(
+                                    page=page,
+                                    bot_name=self.bot_name,
+                                    timeout_sec=8.0,
+                                )
 
                     if joined_clicked:
                         try:

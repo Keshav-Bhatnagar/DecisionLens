@@ -50,6 +50,12 @@ def validate_google_meet_url(url: str) -> Tuple[bool, str, str]:
         normalized = f"https://meet.google.com/{meeting_code}"
         return True, normalized, meeting_code
 
+    # Pattern for Microsoft Teams URLs (teams.microsoft.com or teams.live.com)
+    if re.search(r"https?://(?:[\w.-]+\.)?teams\.(?:microsoft|live)\.com/", clean_url, re.IGNORECASE):
+        code_m = re.search(r"/meet/([a-zA-Z0-9_-]+)", clean_url)
+        meeting_code = code_m.group(1) if code_m else "teams-meeting"
+        return True, clean_url, meeting_code
+
     return False, "", ""
 
 

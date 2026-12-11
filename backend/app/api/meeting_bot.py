@@ -156,7 +156,7 @@ def join_google_meet(
     if not is_valid:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid Google Meet URL. Format should be: https://meet.google.com/abc-defg-hij or meet.google.com/abc-defg-hij",
+            detail="Invalid meeting URL. Paste a Google Meet (https://meet.google.com/abc-defg-hij) or Microsoft Teams (https://teams.microsoft.com/... or https://teams.live.com/...) link.",
         )
 
     try:

@@ -26,7 +26,6 @@ def test_validate_google_meet_url():
     invalid_urls = [
         "",
         "https://zoom.us/j/123456789",
-        "https://teams.microsoft.com/l/meetup-join/123",
         "just random text",
     ]
     for url in invalid_urls:
@@ -772,7 +771,9 @@ def test_split_worker_https_relay_lifecycle_and_security(client, db_session, reg
         db_session.commit()
 
         # 1. Fail closed when MEET_BOT_RELAY_TOKEN is unset
+        import app.api.meeting_bot as meeting_bot_api
         monkeypatch.delenv("MEET_BOT_RELAY_TOKEN", raising=False)
+        monkeypatch.setattr(meeting_bot_api.settings, "meet_bot_relay_token", "", raising=False)
         res_unconf = client.post("/api/bot/relay/claim", json={"worker_id": "win-pc-1"})
         assert res_unconf.status_code == 503
 
@@ -875,4 +876,24 @@ def test_split_worker_https_relay_lifecycle_and_security(client, db_session, reg
         assert db_job.status == "completed"
     finally:
         clear_relay_worker_registry()
+
+
+def test_microsoft_teams_url_validation_and_prejoin_prompts():
+    from app.services.meeting_bot import validate_google_meet_url
+    from app.services.meet_runner import _is_teams_url
+
+    ok_ms, norm_ms, _ = validate_google_meet_url(
+        "https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc123/0"
+    )
+    assert ok_ms is True
+    assert "teams.microsoft.com" in norm_ms
+    assert _is_teams_url(norm_ms) is True
+
+    ok_live, norm_live, code_live = validate_google_meet_url(
+        "https://teams.live.com/meet/938472910384"
+    )
+    assert ok_live is True
+    assert code_live == "938472910384"
+    assert _is_teams_url(norm_live) is True
+    assert _is_teams_url("https://meet.google.com/abc-defg-hij") is False
 
