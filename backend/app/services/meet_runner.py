@@ -1471,8 +1471,71 @@ class MeetBotRunner:
                 increment_on_sink=False,
             )
 
+    def _linux_pulse_loopback_loop(self) -> None:
+        """Capture headless Chromium audio on Linux via PulseAudio virtual_speaker.monitor + ffmpeg."""
+        import subprocess
+        import numpy as np
+
+        ffmpeg_bin = get_ffmpeg_binary()
+        if not ffmpeg_bin:
+            return
+        cmd = [
+            ffmpeg_bin,
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "pulse",
+            "-i",
+            "virtual_speaker.monitor",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-f",
+            "s16le",
+            "-",
+        ]
+        proc = None
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            bytes_per_3sec = 16000 * 2 * 3  # 16kHz mono s16le * 3s = 96,000 bytes
+            while not self.stop_event.is_set():
+                if proc.stdout is None:
+                    break
+                raw = proc.stdout.read(bytes_per_3sec)
+                if not raw:
+                    break
+                if len(raw) < 3200:
+                    continue
+                self._loopback_chunks += 1
+                if time.monotonic() - self._last_webrtc_audio_at < 10.0:
+                    continue
+                chunk = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+                spk_name = (
+                    self._active_speaker
+                    if (self._active_speaker and time.monotonic() - self._active_speaker_at < 10.0)
+                    else "Meeting Audio"
+                )
+                self._ingest_pcm_audio(chunk, speaker=spk_name, source_label="PulseLoopback")
+        except Exception as exc:
+            logger.debug("Linux PulseAudio loopback unavailable for session=%s: %s", self.session_id, exc)
+        finally:
+            if proc is not None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=2)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+
     def _loopback_capture_loop(self) -> None:
-        """Fallback Windows WASAPI speaker loopback capture when WebRTC tracks carry zero audio energy."""
+        """Fallback OS speaker loopback capture (Windows WASAPI or Linux PulseAudio monitor)."""
+        if sys.platform.startswith("linux"):
+            self._linux_pulse_loopback_loop()
+            return
         if os.name != "nt":
             return
         com_inited = False

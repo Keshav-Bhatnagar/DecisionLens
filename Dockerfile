@@ -23,9 +23,10 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-# Install system utilities: ffmpeg (audio transcription), curl, and Node.js 20
+# Install system utilities: ffmpeg (audio transcription), pulseaudio (virtual speaker loopback), curl, and Node.js 20
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
+    pulseaudio \
     curl \
     ca-certificates \
     && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
