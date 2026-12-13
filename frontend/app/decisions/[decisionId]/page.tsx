@@ -221,15 +221,22 @@ export default function DecisionDetailPage({
     }
   };
 
-  const loadData = useCallback(async (silent: boolean = false) => {
+  const loadData = useCallback(async (
+    silentOrOpts: boolean | { silent?: boolean; preserveDraftInputs?: boolean } = false
+  ) => {
+    const silent = typeof silentOrOpts === "boolean" ? silentOrOpts : Boolean(silentOrOpts.silent);
+    const preserveDraftInputs =
+      typeof silentOrOpts === "object" && Boolean(silentOrOpts.preserveDraftInputs);
     if (!silent) setLoading(true);
     setError(null);
     try {
       const d = await getDecision(decisionId);
       setDecision(d);
-      setTitle(d.title);
-      setProblemStatement(d.problem_statement || d.title || "");
-      setDescription(d.description || "");
+      if (!preserveDraftInputs) {
+        setTitle(d.title);
+        setProblemStatement(d.problem_statement || d.title || "");
+        setDescription(d.description || "");
+      }
       setStatus(d.status || "draft");
       setRecordType(d.record_type || "decision");
 
@@ -678,8 +685,8 @@ export default function DecisionDetailPage({
                                 <FileUploader
                                   decisionId={decisionId}
                                   onUploadSuccess={(att) => {
-                                    setAttachments([att, ...attachments]);
-                                    loadData();
+                                    setAttachments((prev) => [att, ...prev]);
+                                    loadData({ silent: true, preserveDraftInputs: true });
                                   }}
                                 />
                               )}
