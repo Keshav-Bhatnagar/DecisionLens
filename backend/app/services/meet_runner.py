@@ -1156,6 +1156,9 @@ class MeetBotRunner:
         self._azure_stream: Optional[AzureStreamingTranscriber] = None
         self._azure_failed: bool = False
         self._azure_lock = threading.Lock()
+        self._fallback_pcm_chunks: List[Any] = []
+        self._fallback_pcm_samples: int = 0
+        self._fallback_last_speaker: str = "Meeting Audio"
 
     def start(self) -> None:
         self._thread = threading.Thread(
@@ -1384,6 +1387,10 @@ class MeetBotRunner:
             increment_on_sink=True,
         )
 
+    def _on_azure_stream_error(self, msg: str) -> None:
+        self._last_err = (msg or "")[:80]
+        self._azure_failed = True
+
     def _get_azure_stream(self) -> Optional[AzureStreamingTranscriber]:
         """Lazily initialize Azure AI Speech continuous stream when configured."""
         if self._azure_failed or not settings.azure_speech_key or not settings.azure_speech_region:
@@ -1397,7 +1404,7 @@ class MeetBotRunner:
                 self._azure_stream = AzureStreamingTranscriber(
                     language=self.language,
                     on_text=self._on_azure_recognized,
-                    on_error=lambda msg: setattr(self, "_last_err", msg[:80]),
+                    on_error=self._on_azure_stream_error,
                 )
                 logger.info(
                     "Azure AI Speech continuous streaming active for session=%s (region=%s)",
@@ -1407,7 +1414,7 @@ class MeetBotRunner:
                 return self._azure_stream
             except Exception as exc:
                 self._azure_failed = True
-                logger.warning("Azure AI Speech unavailable, falling back to Whisper: %s", exc)
+                logger.warning("Azure AI Speech unavailable, falling back to Whisper/REST: %s", exc)
                 return None
 
     def _ingest_pcm_audio(
@@ -1417,7 +1424,7 @@ class MeetBotRunner:
         source_label: str = "WebRTC",
         allow_completed: bool = False,
     ) -> None:
-        """Compute RMS, stream to Azure AI Speech (if configured) or transcribe via faster-whisper."""
+        """Compute RMS, stream to Azure AI Speech (if configured) or transcribe via REST/Whisper."""
         import numpy as np
 
         if len(audio_float32) < 1600:
@@ -1434,29 +1441,50 @@ class MeetBotRunner:
             azure_stream.push_pcm(audio_float32)
             return
 
-        if rms < 0.0005:
+        if rms < 0.0005 and self._fallback_pcm_samples == 0:
             return
+
+        # Batch 1s chunks into ~3s windows for REST / Whisper fallback transcription
+        if speaker and speaker.strip() and speaker.strip() != "Meeting Audio":
+            self._fallback_last_speaker = speaker.strip()
+        self._fallback_pcm_chunks.append(audio_float32)
+        self._fallback_pcm_samples += len(audio_float32)
+        if not allow_completed and self._fallback_pcm_samples < 48000:
+            return
+
+        batch_audio = (
+            np.concatenate(self._fallback_pcm_chunks)
+            if len(self._fallback_pcm_chunks) > 1
+            else self._fallback_pcm_chunks[0]
+        )
+        self._fallback_pcm_chunks = []
+        self._fallback_pcm_samples = 0
+        speaker = self._fallback_last_speaker or speaker
 
         self._record_progress(
             f"{source_label} audio detected (RMS {rms:.4f}) · Transcribing...",
             increment_chunk=True,
         )
 
+        clean = ""
         with self._tx_lock:
             self._is_transcribing = True
             try:
                 transcript = transcribe_pcm_array(
-                    audio_float32=audio_float32,
+                    audio_float32=batch_audio,
                     language=self.language,
                     initial_prompt=self._last_prompt or None,
                 )
+                clean = (transcript or "").strip()
+                clean = self._trim_overlap(self._last_transcript_tail, clean)
+                if clean:
+                    self._last_prompt = (self._last_prompt + " " + clean).strip()[-400:]
+                    self._last_transcript_tail = clean
+            except Exception as exc:
+                self._last_err = f"tx: {str(exc)[:60]}"
+                logger.warning("Fallback PCM transcription error: %s", exc)
             finally:
                 self._is_transcribing = False
-            clean = (transcript or "").strip()
-            clean = self._trim_overlap(self._last_transcript_tail, clean)
-            if clean:
-                self._last_prompt = (self._last_prompt + " " + clean).strip()[-400:]
-                self._last_transcript_tail = clean
         print(
             f"[MeetBot] session={self.session_id} src={source_label} rms={rms:.5f} speaker={speaker!r} -> {clean[:120]!r}",
             flush=True,

@@ -625,15 +625,49 @@ def transcribe_audio_azure_speech(
 _FASTER_WHISPER_MODEL = None
 
 
+def _transcribe_pcm_via_cloud_rest(
+    audio_float32: Any,
+    language: str = "en",
+) -> str:
+    """Write 16kHz mono float32 PCM to a temporary WAV and transcribe via Azure REST / Gemini / OpenAI."""
+    import wave
+    import numpy as np
+
+    if audio_float32 is None or len(audio_float32) < 1600:
+        return ""
+    clipped = np.clip(audio_float32, -1.0, 1.0)
+    pcm_int16 = (clipped * 32767.0).astype(np.int16)
+
+    tmp_wav: Optional[Path] = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+            tmp_wav = Path(tf.name)
+        with wave.open(str(tmp_wav), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(pcm_int16.tobytes())
+        return transcribe_audio_file(tmp_wav, language=language, force_mock=False)
+    finally:
+        if tmp_wav is not None:
+            try:
+                tmp_wav.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def transcribe_pcm_array(
     audio_float32: Any,
     language: str = "en",
     model_size: str = "small",
     initial_prompt: Optional[str] = None,
 ) -> str:
-    """Transcribe a 16kHz mono float32 numpy array directly via cached faster-whisper."""
+    """Transcribe a 16kHz mono float32 numpy array via faster-whisper or cloud REST fallback."""
     global _FASTER_WHISPER_MODEL
-    from faster_whisper import WhisperModel
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError:
+        return _transcribe_pcm_via_cloud_rest(audio_float32, language=language)
 
     if _FASTER_WHISPER_MODEL is None:
         logger.info("Loading local faster-whisper '%s' model (int8 CPU)...", model_size)
@@ -717,9 +751,12 @@ class AzureStreamingTranscriber:
         import threading
 
         self._stopped_evt = threading.Event()
+        norm_region = (
+            settings.azure_speech_region.strip().lower().replace(" ", "").replace("-", "")
+        )
         speech_config = speechsdk.SpeechConfig(
-            subscription=settings.azure_speech_key,
-            region=settings.azure_speech_region,
+            subscription=settings.azure_speech_key.strip(),
+            region=norm_region,
         )
         speech_config.set_property(
             speechsdk.PropertyId.SpeechServiceConnection_InitialSilenceTimeoutMs,

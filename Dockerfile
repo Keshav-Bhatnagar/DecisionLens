@@ -23,10 +23,12 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-# Install system utilities: ffmpeg (audio transcription), pulseaudio (virtual speaker loopback), curl, and Node.js 20
+# Install system utilities: ffmpeg, pulseaudio, OpenSSL/ALSA runtime libs for Azure Speech SDK, curl, Node.js 20
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     pulseaudio \
+    libssl3 \
+    libasound2 \
     curl \
     ca-certificates \
     && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
@@ -58,6 +60,8 @@ ENV INTERNAL_API_URL=http://127.0.0.1:8000
 ENV NEXT_PUBLIC_API_URL=""
 ENV PYTHONUNBUFFERED=1
 ENV MEET_BOT_HEADLESS=true
+ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+ENV SSL_CERT_DIR=/etc/ssl/certs
 
 EXPOSE 3000
 

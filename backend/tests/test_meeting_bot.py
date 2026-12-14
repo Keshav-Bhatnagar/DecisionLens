@@ -897,3 +897,78 @@ def test_microsoft_teams_url_validation_and_prejoin_prompts():
     assert _is_teams_url(norm_live) is True
     assert _is_teams_url("https://meet.google.com/abc-defg-hij") is False
 
+
+def test_azure_stream_error_triggers_3s_batched_fallback(monkeypatch):
+    import numpy as np
+    from app.services import meet_runner as mr_svc
+    from app.services.meet_runner import MeetBotRunner
+
+    runner = MeetBotRunner("sess-azure-fb", 1, "https://teams.live.com/meet/938472910384")
+
+    # Simulate an Azure Speech SDK WebSocket connection error
+    runner._on_azure_stream_error(
+        "Azure STT error: Connection failed (no connection to the remote host). Internal"
+    )
+    assert runner._azure_failed is True
+    assert "Connection failed" in runner._last_err
+    assert runner._get_azure_stream() is None
+
+    calls = []
+    ingested = []
+
+    def fake_transcribe_pcm_array(audio_float32, language="en", model_size="small", initial_prompt=None):
+        calls.append(len(audio_float32))
+        return "We need connection pooling on PostgreSQL."
+
+    monkeypatch.setattr(mr_svc, "transcribe_pcm_array", fake_transcribe_pcm_array)
+    monkeypatch.setattr(runner, "_record_progress", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        runner,
+        "_emit_transcript_chunk",
+        lambda clean_text, speaker="Meeting Audio", **kwargs: ingested.append((speaker, clean_text)),
+    )
+
+    chunk_1s = np.ones(16000, dtype=np.float32) * 0.2
+    # First two 1s chunks should buffer without invoking fallback yet
+    runner._ingest_pcm_audio(chunk_1s, speaker="Teams Guest", source_label="WebRTC")
+    runner._ingest_pcm_audio(chunk_1s, speaker="Teams Guest", source_label="WebRTC")
+    assert calls == []
+
+    # Third 1s chunk reaches 48000 samples (3s) and triggers batched transcription
+    runner._ingest_pcm_audio(chunk_1s, speaker="Teams Guest", source_label="WebRTC")
+    assert calls == [48000]
+    assert ingested == [("Teams Guest", "We need connection pooling on PostgreSQL.")]
+    assert runner._fallback_pcm_samples == 0
+    assert runner._fallback_pcm_chunks == []
+
+
+def test_transcribe_pcm_cloud_rest_writes_valid_wav(monkeypatch):
+    import wave
+    import numpy as np
+    from app.services import audio as audio_svc
+
+    observed = {}
+
+    def fake_transcribe_audio_file(file_path, language="en", force_mock=True):
+        observed["force_mock"] = force_mock
+        with wave.open(str(file_path), "rb") as wf:
+            observed["channels"] = wf.getnchannels()
+            observed["sampwidth"] = wf.getsampwidth()
+            observed["framerate"] = wf.getframerate()
+            observed["nframes"] = wf.getnframes()
+        return "Aurora Serverless reduces idle cost by 40 percent."
+
+    monkeypatch.setattr(audio_svc, "transcribe_audio_file", fake_transcribe_audio_file)
+
+    pcm = np.sin(np.linspace(0, 10, 48000, dtype=np.float32)) * 0.25
+    text = audio_svc._transcribe_pcm_via_cloud_rest(pcm, language="en")
+    assert text == "Aurora Serverless reduces idle cost by 40 percent."
+    assert observed == {
+        "force_mock": False,
+        "channels": 1,
+        "sampwidth": 2,
+        "framerate": 16000,
+        "nframes": 48000,
+    }
+
+
